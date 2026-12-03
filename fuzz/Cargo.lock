@@ -1685,7 +1685,7 @@ dependencies = [
 
 [[package]]
 name = "wok-db"
-version = "0.8.0-rc.1"
+version = "0.8.0-rc.2"
 dependencies = [
  "bumpalo",
  "elsa",
@@ -1707,7 +1707,7 @@ dependencies = [
 
 [[package]]
 name = "wok-event"
-version = "0.8.0-rc.1"
+version = "0.8.0-rc.2"
 dependencies = [
  "hex",
  "secp256k1",
@@ -1733,7 +1733,7 @@ dependencies = [
 
 [[package]]
 name = "wok-negentropy"
-version = "0.8.0-rc.1"
+version = "0.8.0-rc.2"
 dependencies = [
  "hex",
  "lmdb-sys",
@@ -1748,7 +1748,7 @@ dependencies = [
 
 [[package]]
 name = "wok-query"
-version = "0.8.0-rc.1"
+version = "0.8.0-rc.2"
 dependencies = [
  "lmdb-sys",
  "serde_json",
@@ -1759,7 +1759,7 @@ dependencies = [
 
 [[package]]
 name = "wok-relay"
-version = "0.8.0-rc.1"
+version = "0.8.0-rc.2"
 dependencies = [
  "bytes",
  "crossbeam-channel",
@@ -1785,7 +1785,7 @@ dependencies = [
 
 [[package]]
 name = "wok-ws"
-version = "0.8.0-rc.1"
+version = "0.8.0-rc.2"
 dependencies = [
  "base64",
  "bytes",

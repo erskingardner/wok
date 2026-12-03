@@ -1191,6 +1191,8 @@ fn setting_for(reason: &str) -> &'static str {
         "relay.abuse.count_rate_per_second / count_burst"
     } else if r.contains("count budget") {
         "relay.abuse.per_connection.count_rate_per_second / count_burst"
+    } else if r.contains("too many open connections") {
+        "relay.abuse.max_connections"
     } else if r.contains("too many connections from this address") {
         "relay.abuse.max_connections_per_address"
     } else if r.contains("connection budget") || r.contains("http 429") {
@@ -3692,6 +3694,7 @@ fn effective_limits(cfg: &wok_relay::Config) -> BTreeMap<String, String> {
             "relay.abuse.connection_rate_per_second / connection_burst",
             format!("{} / {}", a.connection_rate_per_second, a.connection_burst),
         ),
+        ("relay.abuse.max_connections", a.max_connections.to_string()),
         (
             "relay.abuse.max_connections_per_address",
             a.max_connections_per_address.to_string(),
@@ -4751,6 +4754,10 @@ mod tests {
             (
                 "rate-limited: connection budget exhausted",
                 "relay.abuse.connection_rate_per_second / connection_burst",
+            ),
+            (
+                "rate-limited: too many open connections",
+                "relay.abuse.max_connections",
             ),
             (
                 "rate-limited: too many connections from this address",

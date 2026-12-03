@@ -17,7 +17,8 @@ fn observations_preserve_snapshots_and_include_pinned_memtables() {
     assert!(initial["observed_unix_millis"].is_u64());
     assert_eq!(initial["database"]["rocksdb.num-snapshots"], 0);
     assert_eq!(initial["row_cache"]["available"], true);
-    assert_eq!(initial["row_cache"]["capacity_bytes"], 2u64 << 30);
+    assert_eq!(initial["row_cache"]["enabled"], false);
+    assert_eq!(initial["row_cache"]["capacity_bytes"], 0);
 
     let before = vec![3; 16 << 10];
     let after = vec![7; 16 << 10];
@@ -93,7 +94,7 @@ fn diagnostic_logging_accepts_non_utf8_database_paths() {
 
 #[test]
 fn concurrent_transaction_boundaries_claim_only_one_sample_per_interval() {
-    let diagnostics = Arc::new(MemoryDiagnostics::new(None));
+    let diagnostics = Arc::new(MemoryDiagnostics::new());
     let barrier = Arc::new(std::sync::Barrier::new(8));
     let threads = (0..8)
         .map(|_| {

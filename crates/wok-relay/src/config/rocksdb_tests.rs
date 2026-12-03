@@ -6,13 +6,13 @@ const SMALL: &str = "[database.rocksdb]\nblock_cache_bytes=16777216\nrow_cache_b
 fn rocksdb_defaults_partial_overrides_and_config_provenance() {
     let defaults = Config::parse_toml("").unwrap();
     assert_eq!(defaults.db_rocksdb, wok_db::RocksDbOptions::default());
-    assert_eq!(defaults.db_rocksdb.block_cache_bytes, 8usize << 30);
-    assert_eq!(defaults.db_rocksdb.row_cache_bytes, 2 << 30);
-    assert_eq!(defaults.db_rocksdb.total_memtable_bytes, 2 << 30);
-    assert_eq!(defaults.db_rocksdb.max_total_wal_bytes, 1 << 30);
-    let partial = Config::parse_toml("[database.rocksdb]\nrow_cache_bytes=0\n").unwrap();
-    assert_eq!(partial.db_rocksdb.block_cache_bytes, 8usize << 30);
-    assert_eq!(partial.db_rocksdb.row_cache_bytes, 0);
+    assert_eq!(defaults.db_rocksdb.block_cache_bytes, 512 << 20);
+    assert_eq!(defaults.db_rocksdb.row_cache_bytes, 0);
+    assert_eq!(defaults.db_rocksdb.total_memtable_bytes, 128 << 20);
+    assert_eq!(defaults.db_rocksdb.max_total_wal_bytes, 256 << 20);
+    let partial = Config::parse_toml("[database.rocksdb]\nrow_cache_bytes=67108864\n").unwrap();
+    assert_eq!(partial.db_rocksdb.block_cache_bytes, 512 << 20);
+    assert_eq!(partial.db_rocksdb.row_cache_bytes, 64 << 20);
     let small = Config::parse_toml(SMALL).unwrap();
     let decoded = Config::parse_toml(&small.to_toml().unwrap()).unwrap();
     assert_eq!(decoded.db_rocksdb, small.db_rocksdb);

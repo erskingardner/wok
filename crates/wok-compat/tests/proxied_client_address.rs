@@ -279,4 +279,11 @@ async fn open_connections_are_capped_per_client_address() {
     let _reopened = tokio::time::timeout(Duration::from_secs(5), reopened)
         .await
         .expect("a closed connection gives its place back");
+    // Three connections are now open across two addresses; a global cap of 3
+    // refuses a fourth from a brand-new address with HTTP 429.
+    handle.config.write().relay.abuse.max_connections = 3;
+    assert_eq!(upgrade_status(addr, &["198.51.100.11"]).await, 429);
+    let metrics = handle.metrics.render();
+    let global_refused = "\nwok_refusals_total{setting=\"relay.abuse.max_connections\"} 1\n";
+    assert!(metrics.contains(global_refused), "{metrics}");
 }

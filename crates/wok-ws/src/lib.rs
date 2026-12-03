@@ -875,14 +875,23 @@ async fn upgrade_ws(
         Some("13") => {}
         _ => return empty(StatusCode::BAD_REQUEST),
     }
-    // Each connection multiplies what one address may queue, be sent and
-    // keep subscribed, so an address may hold only so many open. The slot
-    // is taken before the upgrade and given back when the connection ends.
-    let Some(slot) = handle.hold_connection(&TransportSource::ip_address(peer.ip())) else {
-        return text_status_response(
-            StatusCode::TOO_MANY_REQUESTS,
-            "rate-limited: too many connections from this address",
-        );
+    // Each connection multiplies what one address, or the relay as a whole,
+    // may queue, be sent and keep subscribed. The slot is taken before the
+    // upgrade and given back when the connection ends.
+    let slot = match handle.hold_connection(&TransportSource::ip_address(peer.ip())) {
+        Ok(slot) => slot,
+        Err(wok_relay::ConnectionRefusal::MaxConnections) => {
+            return text_status_response(
+                StatusCode::TOO_MANY_REQUESTS,
+                "rate-limited: too many open connections",
+            );
+        }
+        Err(wok_relay::ConnectionRefusal::MaxConnectionsPerAddress) => {
+            return text_status_response(
+                StatusCode::TOO_MANY_REQUESTS,
+                "rate-limited: too many connections from this address",
+            );
+        }
     };
     // permessage-deflate: accept the first offer we can honour (RFC 7692 §7),
     // our context takeover per compression.slidingWindow unless the client

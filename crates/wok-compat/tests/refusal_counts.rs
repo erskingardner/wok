@@ -903,13 +903,33 @@ async fn each_refusal_is_counted_by_the_setting_that_made_it() {
         .await;
     relay
         .expect(
+            Some(Setting::MaxConnections),
+            |c| {
+                c.relay.abuse.max_connections = 2;
+                c.relay.abuse.max_connections_per_address = 10;
+            },
+            async |r| {
+                let first = r.fresh_source();
+                let second = r.fresh_source();
+                let third = r.fresh_source();
+                let open = [
+                    r.handle.hold_connection(&first),
+                    r.handle.hold_connection(&second),
+                ];
+                assert!(open.iter().all(Result::is_ok));
+                assert!(r.handle.hold_connection(&third).is_err());
+            },
+        )
+        .await;
+    relay
+        .expect(
             Some(Setting::MaxConnectionsPerAddress),
             |c| c.relay.abuse.max_connections_per_address = 2,
             async |r| {
                 let source = r.fresh_source();
                 let open: Vec<_> = (0..2).map(|_| r.handle.hold_connection(&source)).collect();
-                assert!(open.iter().all(Option::is_some));
-                assert!(r.handle.hold_connection(&source).is_none());
+                assert!(open.iter().all(Result::is_ok));
+                assert!(r.handle.hold_connection(&source).is_err());
             },
         )
         .await;

@@ -324,6 +324,9 @@ pub struct AbuseConfig {
     pub ipv6_prefix_len: u8,
     pub connection_rate_per_second: u32,
     pub connection_burst: u32,
+    /// WebSocket connections the relay may hold open at once across all
+    /// network addresses; zero is unlimited.
+    pub max_connections: u32,
     /// WebSocket connections one address may hold open at once; zero is
     /// unlimited.
     pub max_connections_per_address: u32,
@@ -593,6 +596,7 @@ impl Default for Config {
                     ipv6_prefix_len: 64,
                     connection_rate_per_second: 10,
                     connection_burst: 50,
+                    max_connections: 4_096,
                     max_connections_per_address: 256,
                     event_rate_per_second: 50,
                     event_burst: 100,
@@ -1691,6 +1695,7 @@ impl Config {
                     a.max_stored_events_per_pubkey,
                     a.min_pow_difficulty,
                     a.per_connection.clone(),
+                    a.max_connections,
                     a.max_connections_per_address,
                 ),
             )
@@ -2082,6 +2087,12 @@ impl Config {
                         ),
                     ));
                 }
+            }
+            if zeroed(a.max_connections.into(), p.max_connections.into()) {
+                warnings.push(SettingWarning::new(
+                    &["relay.abuse.max_connections"],
+                    "relay.abuse.max_connections is zero — unlimited",
+                ));
             }
             if zeroed(
                 a.max_connections_per_address.into(),
@@ -3976,6 +3987,7 @@ negentropy_enabled = true
             "count_burst",
             "invalid_rate_per_second",
             "invalid_burst",
+            "max_connections",
             "max_connections_per_address",
             "max_query_work",
             "max_stored_events_per_pubkey",

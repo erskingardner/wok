@@ -74,6 +74,19 @@ scrape_configs:
 | `wok_writer_commit_seconds` | histogram | none | Committing a batch, its flushes to storage included. |
 | `wok_writer_reply_seconds` | histogram | none | Sending a committed batch's OKs and handing its events to the req monitors. |
 | `wok_writer_storage_bytes_total` | counter | none | Bytes the writer's committed event transactions sent to storage: pages they dirtied, from `/proc/thread-self/io`, so 0 on tmpfs. Linux only; 0 elsewhere. |
+| `wok_writer_commit_errors_total` | counter | none | Writer event batches that failed to open or commit a storage transaction. Details are logged server-side; clients receive a generic `error: internal storage error`. |
+| `wok_rocksdb_block_cache_capacity_bytes` | gauge | none | Configured capacity of the shared RocksDB block cache, sampled on the writer's maintenance tick. |
+| `wok_rocksdb_block_cache_usage_bytes` | gauge | none | Current memory used by the shared RocksDB block cache. |
+| `wok_rocksdb_block_cache_pinned_usage_bytes` | gauge | none | Memory pinned in the shared RocksDB block cache. |
+| `wok_rocksdb_row_cache_usage_bytes` | gauge | none | Current memory used by the RocksDB row cache (0 when disabled). |
+| `wok_rocksdb_row_cache_pinned_usage_bytes` | gauge | none | Memory pinned in the RocksDB row cache (0 when disabled). |
+| `wok_rocksdb_memtables_bytes` | gauge | none | Current bytes in active and immutable RocksDB memtables across column families. |
+| `wok_rocksdb_table_readers_mem_bytes` | gauge | none | Estimated memory used by RocksDB table readers outside the block cache. |
+| `wok_rocksdb_l0_files` | gauge | none | Number of Level-0 SST files across RocksDB column families. |
+| `wok_rocksdb_pending_compaction_bytes` | gauge | none | Estimated bytes pending RocksDB compaction across column families. |
+| `wok_rocksdb_running_compactions` | gauge | none | RocksDB background compactions currently running. |
+| `wok_rocksdb_running_flushes` | gauge | none | RocksDB background memtable flushes currently running. |
+| `wok_rocksdb_background_errors` | gauge | none | Total RocksDB background errors reported across column families. |
 | `wok_author_count_drift_total` | counter | none | Per-author event counters that a deletion found below that author's stored events. Each is dropped, with a warning naming the author, and counted again from the author index when a quota check next needs it. Counters kept by earlier releases can be low; `wok reindex` repairs them all. |
 
 The `wok_writer_*` metrics cover each writer batch whose transaction
@@ -108,6 +121,7 @@ something. A token bucket's refusals carry its `_burst` key; raising its
 | `setting` | Counts |
 |---|---|
 | `relay.abuse.connection_burst` | Connections and HTTP requests over an address's connection budget. |
+| `relay.abuse.max_connections` | WebSocket upgrades refused because total open network connections reached the global cap. |
 | `relay.abuse.max_connections_per_address` | WebSocket upgrades from an address that already holds that many connections open. |
 | `relay.abuse.event_burst` | EVENTs and AUTHs over an address's budget. |
 | `relay.abuse.pubkey_event_burst` | EVENTs over their author's budget, or over the AUTHed identity's for events from other keys. |

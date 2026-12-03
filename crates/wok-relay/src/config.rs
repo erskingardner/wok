@@ -32,6 +32,8 @@ pub struct Config {
     pub preset: Preset,
     pub admin: AdminConfig,
     pub db: PathBuf,
+    #[serde(default)]
+    pub db_backup_dir: PathBuf,
     pub db_maxreaders: u32,
     pub db_mapsize: usize,
     pub db_no_read_ahead: bool,
@@ -178,6 +180,8 @@ pub struct AdminConfig {
 #[serde(deny_unknown_fields)]
 struct DatabaseConfig {
     path: PathBuf,
+    #[serde(default)]
+    backup_dir: PathBuf,
     max_readers: u32,
     map_size: usize,
     no_read_ahead: bool,
@@ -485,6 +489,7 @@ impl Default for Config {
                 allow_config_writes: false,
             },
             db: PathBuf::from("./wok-db/"),
+            db_backup_dir: PathBuf::new(),
             db_maxreaders: 256,
             db_mapsize: 68_719_476_736,
             db_no_read_ahead: false,
@@ -657,6 +662,7 @@ impl From<Config> for TomlConfig {
             admin: config.admin,
             database: DatabaseConfig {
                 path: config.db,
+                backup_dir: config.db_backup_dir,
                 max_readers: config.db_maxreaders,
                 map_size: config.db_mapsize,
                 no_read_ahead: config.db_no_read_ahead,
@@ -676,6 +682,7 @@ impl From<TomlConfig> for Config {
             preset: config.preset,
             admin: config.admin,
             db: config.database.path,
+            db_backup_dir: config.database.backup_dir,
             db_maxreaders: config.database.max_readers,
             db_mapsize: config.database.map_size,
             db_no_read_ahead: config.database.no_read_ahead,
@@ -762,6 +769,16 @@ fn encode(config: &Config) -> Result<toml::Value, String> {
 
 /// Check and normalize a merged configuration.
 fn validate(mut parsed: TomlConfig) -> Result<Config, String> {
+    if !parsed.database.backup_dir.as_os_str().is_empty()
+        && parsed
+            .database
+            .backup_dir
+            .to_string_lossy()
+            .trim()
+            .is_empty()
+    {
+        return Err("database.backup_dir cannot be whitespace".into());
+    }
     parsed
         .database
         .rocksdb
@@ -2322,6 +2339,7 @@ impl Config {
         let old = std::mem::replace(self, new);
         self.auth_epoch = old.auth_epoch + u64::from(old.auth_usable() && !self.auth_usable());
         self.db = old.db;
+        self.db_backup_dir = old.db_backup_dir;
         self.db_maxreaders = old.db_maxreaders;
         self.db_mapsize = old.db_mapsize;
         self.db_no_read_ahead = old.db_no_read_ahead;

@@ -499,6 +499,51 @@ fn bump_relay_metrics(msg: &RelayMessage, metrics: &Metrics) {
     }
 }
 
+/// Outcome failure of an online hot RocksDB checkpoint request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BackupError {
+    /// `database.backup_dir` is empty, so online backups are disabled.
+    NotConfigured,
+    /// Another online backup is already running.
+    InProgress,
+    /// The relay is shutting down.
+    ShuttingDown,
+    /// Checkpoint creation or publication failed.
+    Failed(String),
+}
+
+impl std::fmt::Display for BackupError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NotConfigured => f.write_str(
+                "online backups are disabled; set database.backup_dir in the configuration file",
+            ),
+            Self::InProgress => f.write_str("a database backup is already in progress"),
+            Self::ShuttingDown => f.write_str("relay is shutting down"),
+            Self::Failed(msg) => f.write_str(msg),
+        }
+    }
+}
+
+impl std::error::Error for BackupError {}
+
+struct BackupGuard(Arc<AtomicBool>);
+
+impl Drop for BackupGuard {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
+enum BackupMsg {
+    Create {
+        dir: std::path::PathBuf,
+        reply: tokio::sync::oneshot::Sender<Result<std::path::PathBuf, BackupError>>,
+        _guard: BackupGuard,
+    },
+    Stop,
+}
+
 #[derive(Clone)]
 pub struct RelayHandle {
     ingest: Vec<tokio::sync::mpsc::Sender<IngestMsg>>,
@@ -515,6 +560,8 @@ pub struct RelayHandle {
     config_path: Arc<parking_lot::RwLock<Option<std::path::PathBuf>>>,
     bound: Arc<parking_lot::RwLock<BoundAddresses>>,
     writer_tx: Sender<WriterMsg>,
+    backup_tx: Sender<BackupMsg>,
+    backup_in_progress: Arc<AtomicBool>,
     threads: Arc<RelayThreads>,
     /// Each connection's share of the ingest queue, in bytes: the largest
     /// message a transport accepts, as configured at start. A message larger
@@ -547,6 +594,7 @@ struct RelayThreads {
     shutdown_notify: Arc<tokio::sync::Notify>,
     ingest: Vec<tokio::sync::mpsc::Sender<IngestMsg>>,
     writer_tx: Sender<WriterMsg>,
+    backup_tx: Sender<BackupMsg>,
     running: Mutex<RunningThreads>,
     /// Released only once every thread is joined. A thread that read from
     /// LMDB clears its reader slot, in the environment's lock-file mapping,
@@ -583,6 +631,7 @@ impl RelayThreads {
         if ingesters.is_empty() {
             let _ = self.writer_tx.send_deadline(WriterMsg::Stop, deadline);
         }
+        let _ = self.backup_tx.send_deadline(BackupMsg::Stop, deadline);
         let workers = join_until(std::mem::take(&mut running.workers), deadline);
         running.ingesters = ingesters;
         running.workers = workers;
@@ -1360,6 +1409,40 @@ impl RelayHandle {
             .map_err(|_| "relay writer shut down before replying".to_string())?
     }
 
+    /// Create an online hot RocksDB checkpoint in a fresh timestamped
+    /// subdirectory under the configured `database.backup_dir` without
+    /// blocking the writer thread or Tokio runtime.
+    pub async fn create_online_backup(&self) -> Result<std::path::PathBuf, BackupError> {
+        let dir = self.config.read().db_backup_dir.clone();
+        if dir.as_os_str().is_empty() {
+            return Err(BackupError::NotConfigured);
+        }
+        if self.shutdown.load(Ordering::Relaxed) {
+            return Err(BackupError::ShuttingDown);
+        }
+        if self
+            .backup_in_progress
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Relaxed)
+            .is_err()
+        {
+            return Err(BackupError::InProgress);
+        }
+        let guard = BackupGuard(self.backup_in_progress.clone());
+        let (reply, rx) = tokio::sync::oneshot::channel();
+        if self
+            .backup_tx
+            .try_send(BackupMsg::Create {
+                dir,
+                reply,
+                _guard: guard,
+            })
+            .is_err()
+        {
+            return Err(BackupError::ShuttingDown);
+        }
+        rx.await.map_err(|_| BackupError::ShuttingDown)?
+    }
+
     /// Close or reopen a connection's ingress gate, as parking behind a
     /// stalled worker would. For transport tests.
     #[doc(hidden)]
@@ -1543,6 +1626,9 @@ fn start_relay(env: Env, config: Config, maintenance: bool) -> Result<RelayHandl
         .map(|_| tokio::sync::mpsc::channel::<IngestMsg>(4096))
         .unzip();
     let (writer_tx, writer_rx) = bounded::<WriterMsg>(4096);
+    // Capacity 2: at most one in-flight Create plus one non-blocking Stop.
+    let (backup_tx, backup_rx) = bounded::<BackupMsg>(2);
+    let backup_in_progress = Arc::new(AtomicBool::new(false));
     let (req_txs, req_rxs): (Vec<_>, Vec<_>) =
         (0..n_req_worker).map(|_| bounded::<ReqMsg>(4096)).unzip();
     let (mon_txs, mon_rxs): (Vec<_>, Vec<_>) = (0..n_req_monitor)
@@ -1583,12 +1669,15 @@ fn start_relay(env: Env, config: Config, maintenance: bool) -> Result<RelayHandl
         config_path: Arc::new(parking_lot::RwLock::new(None)),
         bound: Arc::new(parking_lot::RwLock::new(BoundAddresses::default())),
         writer_tx: writer_tx.clone(),
+        backup_tx: backup_tx.clone(),
+        backup_in_progress,
         inbound_share,
         threads: Arc::new(RelayThreads {
             shutdown: shutdown.clone(),
             shutdown_notify: shutdown_notify.clone(),
             ingest: ingest_txs.clone(),
             writer_tx: writer_tx.clone(),
+            backup_tx: backup_tx.clone(),
             running: Mutex::new(RunningThreads::default()),
             env: Mutex::new(Some(env.clone())),
         }),
@@ -1650,6 +1739,14 @@ fn start_relay(env: Env, config: Config, maintenance: bool) -> Result<RelayHandl
                     TAG_KIND_STEP,
                 )
             })
+            .map(worker)
+            .map_err(|e| e.to_string())?;
+    }
+    {
+        let env = env.clone();
+        thread::Builder::new()
+            .name("wok-backup".into())
+            .spawn(move || run_backup_worker(env, backup_rx))
             .map(worker)
             .map_err(|e| e.to_string())?;
     }
@@ -1724,6 +1821,92 @@ fn run_metrics_history(
     while sleep_unless_shutdown(&shutdown, wait) {
         (last_sample, wait) = metrics_history_wake(&cfg, &metrics, Some(last_sample));
     }
+}
+
+/// Dedicated OS thread for online RocksDB checkpoints so fsyncing a backup
+/// never stalls the writer thread or runs on Tokio.
+fn run_backup_worker(env: Env, rx: Receiver<BackupMsg>) {
+    while let Ok(msg) = rx.recv() {
+        match msg {
+            BackupMsg::Stop => break,
+            BackupMsg::Create { dir, reply, _guard } => {
+                let outcome = match next_backup_path(&dir) {
+                    Ok(dest) => match env.backup_to_directory(&dest) {
+                        Ok(()) => {
+                            tracing::info!(
+                                path = %dest.display(),
+                                "online database backup created"
+                            );
+                            Ok(dest)
+                        }
+                        Err(error) => {
+                            tracing::error!(
+                                %error,
+                                path = %dest.display(),
+                                "online database backup failed"
+                            );
+                            Err(BackupError::Failed(error.to_string()))
+                        }
+                    },
+                    Err(error) => {
+                        tracing::error!(
+                            %error,
+                            dir = %dir.display(),
+                            "online database backup failed"
+                        );
+                        Err(BackupError::Failed(error))
+                    }
+                };
+                drop(_guard);
+                let _ = reply.send(outcome);
+            }
+        }
+    }
+}
+
+/// Pick a non-existent timestamped checkpoint path inside `backup_dir`.
+/// `wok_db::backup::create` enforces atomic `NOREPLACE` publication as well.
+fn next_backup_path(backup_dir: &std::path::Path) -> Result<std::path::PathBuf, String> {
+    let base = format_backup_timestamp(std::time::SystemTime::now());
+    let candidate = backup_dir.join(&base);
+    if std::fs::symlink_metadata(&candidate).is_err() {
+        return Ok(candidate);
+    }
+    for suffix in 1u32..=1_000 {
+        let candidate = backup_dir.join(format!("{base}-{suffix}"));
+        if std::fs::symlink_metadata(&candidate).is_err() {
+            return Ok(candidate);
+        }
+    }
+    Err(format!(
+        "exhausted backup directory names under {}",
+        backup_dir.display()
+    ))
+}
+
+fn format_backup_timestamp(now: std::time::SystemTime) -> String {
+    let dur = now
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default();
+    let total_secs = dur.as_secs();
+    let millis = dur.subsec_millis();
+    let days = (total_secs / 86_400) as i64;
+    let secs_of_day = total_secs % 86_400;
+    let hour = secs_of_day / 3_600;
+    let minute = (secs_of_day % 3_600) / 60;
+    let second = secs_of_day % 60;
+    // Howard Hinnant's civil_from_days algorithm (UTC Gregorian calendar).
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097) as u64;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = y + i64::from(month <= 2);
+    format!("wok-backup-{year:04}{month:02}{day:02}T{hour:02}{minute:02}{second:02}{millis:03}Z")
 }
 
 /// One wake of the history thread: apply the history settings, take a
@@ -8417,11 +8600,13 @@ mod tests {
         };
         // Room for both releases' `Stop`.
         let (writer_tx, _writer_rx) = bounded(2);
+        let (backup_tx, _backup_rx) = bounded(2);
         let mut threads = RelayThreads {
             shutdown: Arc::new(AtomicBool::new(false)),
             shutdown_notify: Arc::new(tokio::sync::Notify::new()),
             ingest: Vec::new(),
             writer_tx,
+            backup_tx,
             running: Mutex::new(RunningThreads {
                 ingesters: Vec::new(),
                 workers: vec![straggler],
@@ -8529,6 +8714,81 @@ mod tests {
         let reopened = Env::open(dir.path(), EnvOptions::for_tests()).unwrap();
         let txn = reopened.begin_ro().unwrap();
         assert_eq!(most_recent_levid_ro(&txn).unwrap(), 1);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn online_backup_creates_valid_checkpoint_and_releases_env_on_shutdown() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_dir = dir.path().join("db");
+        let backup_root = dir.path().join("backups");
+        std::fs::create_dir(&db_dir).unwrap();
+        std::fs::create_dir(&backup_root).unwrap();
+
+        let (env, mut cfg) = relay_env(&db_dir);
+        let env_alive = Arc::downgrade(&env.inner);
+        let handle = start(env, cfg.clone()).unwrap();
+        // Disabled until database.backup_dir is configured.
+        assert_eq!(
+            handle.create_online_backup().await.unwrap_err(),
+            BackupError::NotConfigured
+        );
+        handle.shutdown_and_join(Duration::from_secs(10)).unwrap();
+        assert_eq!(env_alive.strong_count(), 0);
+
+        // Configured: publish an event, take two online checkpoints, verify
+        // both are distinct valid read-only DBs containing the event, and
+        // confirm shutdown still releases Env cleanly.
+        cfg.db_backup_dir = backup_root.clone();
+        let env = Env::open(&db_dir, small_map_env_options()).unwrap();
+        let env_alive = Arc::downgrade(&env.inner);
+        let handle = start(env, cfg).unwrap();
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<OutboundFrame>();
+        let conn = handle.next_conn_id();
+        handle.register(conn, Outbound::new(tx, 0)).await;
+        let event = sign_event(json!({
+            "created_at": now_secs(), "kind": 1, "tags": [], "content": "online-backup"
+        }));
+        handle
+            .client_message(
+                conn,
+                TransportSource::ip_address("127.0.0.1".parse().unwrap()),
+                json!(["EVENT", event]).to_string(),
+            )
+            .await;
+        assert!(recv_outbound(&mut rx).await.contains("true"));
+
+        let first = handle.create_online_backup().await.unwrap();
+        let second = handle.create_online_backup().await.unwrap();
+        assert_ne!(first, second);
+        assert!(first.starts_with(&backup_root));
+        for checkpoint in [&first, &second] {
+            let ro = Env::open(
+                checkpoint,
+                wok_db::EnvOptions {
+                    read_only: true,
+                    create_dir: false,
+                    create_dbis: false,
+                    ..small_map_env_options()
+                },
+            )
+            .unwrap();
+            let report = wok_db::check_integrity(&ro.begin_ro().unwrap()).unwrap();
+            assert!(report.ok(), "{:?}", report.issues);
+            assert_eq!(ro.begin_ro().unwrap().entries(ro.dbis().event).unwrap(), 1);
+            let audit = ro.audit_rocksdb_layout().unwrap();
+            assert_eq!(audit["ok"], true);
+        }
+
+        let joiner = handle.clone();
+        tokio::task::spawn_blocking(move || joiner.shutdown_and_join(Duration::from_secs(10)))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(env_alive.strong_count(), 0);
+        assert_eq!(
+            handle.create_online_backup().await.unwrap_err(),
+            BackupError::ShuttingDown
+        );
     }
 
     #[test]

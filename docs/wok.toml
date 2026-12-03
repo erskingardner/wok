@@ -45,6 +45,9 @@ preset = "public"
 # Existing LMDB needs explicit offline migration to a new directory.
 # [database]
 # path = "/var/lib/wok/db"
+# Optional directory for online hot checkpoints via POST /admin/api/backup or
+# SIGUSR2. Must exist and stay outside database.path; empty disables online backups.
+# backup_dir = "/var/lib/wok/backups"
 #
 # Startup-only RocksDB memory and WAL targets. Defaults are sized for modest
 # hosts (512 MiB block cache, row cache off, 128 MiB memtables, 256 MiB WAL).

@@ -224,11 +224,13 @@ pub async fn dispatch(
     let resp = match (method.clone(), path.as_str()) {
         (Method::GET, "/admin/api/overview") => overview(&handle),
         (Method::PUT, "/admin/api/config") => update_config(&handle, &body),
+        (Method::POST, "/admin/api/backup") => create_backup(&handle, &body).await,
         _ => response(StatusCode::NOT_FOUND, "text/plain", "not found"),
     };
-    // Admin handlers run synchronously and are atomic, so a non-2xx response
-    // means nothing changed.
-    if !resp.status().is_success() {
+    // Admin handlers that reject a request before mutating state release the
+    // replay slot; 5xx errors may have left partial staging, so keep them
+    // claimed.
+    if !resp.status().is_success() && !resp.status().is_server_error() {
         replay.release();
     }
     resp
@@ -485,6 +487,45 @@ fn single_tag<'a>(event: &'a serde_json::Value, name: &str) -> Result<&'a str, S
         .get(1)
         .and_then(serde_json::Value::as_str)
         .ok_or_else(|| format!("NIP-98 {name} tag must contain a string value"))
+}
+
+async fn create_backup(handle: &RelayHandle, body: &[u8]) -> Response<Full<Bytes>> {
+    if !body.is_empty() {
+        return response(
+            StatusCode::BAD_REQUEST,
+            "text/plain",
+            "POST /admin/api/backup expects an empty body",
+        );
+    }
+    match handle.create_online_backup().await {
+        Ok(path) => json(
+            StatusCode::OK,
+            serde_json::json!({
+                "ok": true,
+                "path": path.to_string_lossy(),
+            }),
+        ),
+        Err(wok_relay::BackupError::NotConfigured) => response(
+            StatusCode::FORBIDDEN,
+            "text/plain",
+            "online backups are disabled; set database.backup_dir in the configuration file",
+        ),
+        Err(wok_relay::BackupError::InProgress) => response(
+            StatusCode::CONFLICT,
+            "text/plain",
+            "a database backup is already in progress",
+        ),
+        Err(wok_relay::BackupError::ShuttingDown) => response(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "text/plain",
+            "relay is shutting down",
+        ),
+        Err(wok_relay::BackupError::Failed(_)) => response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "text/plain",
+            "online database backup failed",
+        ),
+    }
 }
 
 fn overview(handle: &RelayHandle) -> Response<Full<Bytes>> {
@@ -2110,5 +2151,58 @@ event_burst = 500
         let expect = base64::engine::general_purpose::STANDARD
             .encode(sha2::Sha256::digest(script.as_bytes()));
         assert_eq!(hash, expect);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn admin_backup_endpoint_requires_config_and_creates_checkpoint() {
+        use http_body_util::BodyExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let db_dir = dir.path().join("db");
+        let backup_root = dir.path().join("backups");
+        std::fs::create_dir(&db_dir).unwrap();
+        std::fs::create_dir(&backup_root).unwrap();
+
+        let env = wok_db::Env::open(&db_dir, wok_db::EnvOptions::for_tests()).unwrap();
+        env.ensure_initialized().unwrap();
+        let cfg = Config {
+            db: db_dir,
+            ..Default::default()
+        };
+        let handle = wok_relay::start(env, cfg).unwrap();
+
+        // Unconfigured backup_dir -> 403 Forbidden.
+        let resp = create_backup(&handle, b"").await;
+        assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+
+        // Non-empty body -> 400 Bad Request.
+        let resp = create_backup(&handle, b"{}").await;
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+
+        // Configured backup_dir -> 200 OK with a verified checkpoint path.
+        handle.config.write().db_backup_dir = backup_root.clone();
+        let resp = create_backup(&handle, b"").await;
+        assert_eq!(resp.status(), StatusCode::OK);
+        let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+        let payload: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(payload["ok"], true);
+        let path = std::path::PathBuf::from(payload["path"].as_str().unwrap());
+        assert!(path.starts_with(&backup_root));
+        assert!(path.is_dir());
+
+        let ro = wok_db::Env::open(
+            &path,
+            wok_db::EnvOptions {
+                read_only: true,
+                create_dir: false,
+                create_dbis: false,
+                ..wok_db::EnvOptions::for_tests()
+            },
+        )
+        .unwrap();
+        assert_eq!(ro.audit_rocksdb_layout().unwrap()["ok"], true);
+        handle
+            .shutdown_and_join(std::time::Duration::from_secs(10))
+            .unwrap();
     }
 }

@@ -99,9 +99,14 @@ impact of a compromised admin credential.
   cache, no row cache, 128-MiB aggregate memtables and a 256-MiB WAL trigger,
   plus other process allocations; larger dedicated hosts can raise these, and
   very small hosts can lower them. These are not hard RSS caps.
-- Stop the relay before `wok backup --output <new-directory>` to create a
-  native RocksDB checkpoint. Keep its complete directory; never copy live
-  native files independently and assume a consistent snapshot. See
+- For offline backups, stop the relay before
+  `wok backup --output <new-directory>` to create a native RocksDB checkpoint.
+  For zero-downtime online checkpoints, set `database.backup_dir` to an
+  existing writable directory outside `database.path` (for example,
+  `/var/lib/wok/backups`, inside `ReadWritePaths=/var/lib/wok`) and trigger
+  checkpoints via `SIGUSR2` or NIP-98-authenticated `POST /admin/api/backup`.
+  Keep each complete checkpoint directory; never copy live native files
+  independently and assume a consistent snapshot. See
   [migration and backups](migration-to-rocksdb.md).
 - Run `wok doctor` after an unclean stop and before returning the instance to
   service. Run `wok integrity` periodically and retain its exit status.

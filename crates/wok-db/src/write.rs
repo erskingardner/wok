@@ -887,12 +887,18 @@ pub fn write_events_with_quota<N: NegentropySink, C>(
             };
             // LMDB errors abort the write like C++; only malformed a-tags are
             // skipped (C++ catch(...)).
+            let mut seen_e: std::collections::HashSet<[u8; 32]> = std::collections::HashSet::new();
             let mut scan_err: Option<DbError> = None;
             packed.foreach_tag(|tag_name, tag_val| {
                 if scan_err.is_some() {
                     return false;
                 }
                 if tag_name == 'e' {
+                    if let Ok(id) = <[u8; 32]>::try_from(tag_val) {
+                        if !seen_e.insert(id) {
+                            return true;
+                        }
+                    }
                     match lookup_event_by_id(txn, tag_val) {
                         Ok(Some((lev, buf))) => match PackedEventView::new(&buf) {
                             Ok(other) => {

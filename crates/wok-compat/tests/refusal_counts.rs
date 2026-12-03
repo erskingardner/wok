@@ -253,6 +253,20 @@ async fn each_refusal_is_counted_by_the_setting_that_made_it() {
         .await;
     relay
         .expect(
+            Some(Setting::MaxDeletionTargets),
+            |c| c.events.max_deletion_targets = 2,
+            async |r| {
+                let tags = json!([
+                    ["e", "01".repeat(32)],
+                    ["e", "02".repeat(32)],
+                    ["e", "03".repeat(32)],
+                ]);
+                r.client().await.refused(&note(5, t, tags, "")).await
+            },
+        )
+        .await;
+    relay
+        .expect(
             Some(Setting::MaxTagValSize),
             |c| c.events.max_tag_val_size = 100,
             async |r| {

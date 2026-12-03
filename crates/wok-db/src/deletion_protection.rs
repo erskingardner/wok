@@ -1,13 +1,14 @@
 //! Resolve the signed marker from payloads without changing PackedEvent or
 //! migration bytes. Call only when author deletion would otherwise apply.
 
+use crate::vanish::VANISH_KIND;
 use crate::{lookup_event_by_id_ro, DbError, Decompressor, RoTxn, RwTxn};
 use sha2::{Digest, Sha256};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Mutex;
 use wok_event::{
     deletion_protection, nostr_json_to_packed_event, verify_nostr_event, EventLimits,
-    PackedEventView,
+    PackedEventView, DELETION_KIND,
 };
 
 const MAX_PAYLOAD_JSON: usize = 16 * 1024 * 1024;
@@ -20,6 +21,8 @@ const CACHE_CAPACITY: usize = 4096;
 pub(crate) struct ProtectionCache {
     #[cfg(test)]
     pub(crate) payload_checks: usize,
+    #[cfg(test)]
+    pub(crate) payload_verifications: usize,
     values: HashMap<(u64, [u8; 32]), bool>,
     order: VecDeque<(u64, [u8; 32])>,
 }
@@ -48,6 +51,10 @@ fn cached_protection(
         return Ok(value);
     }
     // Signature verification happens outside the shared lock.
+    #[cfg(test)]
+    {
+        cache.lock().unwrap().payload_verifications += 1;
+    }
     let value = verify()?;
     if let Ok(mut cache) = cache.lock() {
         if !cache.values.contains_key(&key) {
@@ -94,13 +101,11 @@ pub fn is_deletion_protected_json(
         && verify_nostr_event(packed, &event).is_ok())
 }
 
-pub(crate) fn is_deletion_protected_ro(
+fn is_deletion_protected_ro_at(
     txn: &RoTxn<'_>,
+    lev: u64,
     packed: PackedEventView<'_>,
 ) -> Result<bool, DbError> {
-    let Some((lev, _)) = lookup_event_by_id_ro(txn, packed.id())? else {
-        return Ok(false);
-    };
     let raw = txn
         .get_u64(txn.env().dbis().event_payload, lev)?
         .ok_or_else(|| DbError::msg("missing payload while checking deletion protection"))?;
@@ -108,6 +113,71 @@ pub(crate) fn is_deletion_protected_ro(
         let mut decomp = Decompressor::new();
         is_deletion_protected_json(packed, decomp.decode(txn, raw, MAX_PAYLOAD_JSON)?)
     })
+}
+
+pub(crate) fn is_deletion_protected_ro(
+    txn: &RoTxn<'_>,
+    packed: PackedEventView<'_>,
+) -> Result<bool, DbError> {
+    let Some((lev, _)) = lookup_event_by_id_ro(txn, packed.id())? else {
+        return Ok(false);
+    };
+    is_deletion_protected_ro_at(txn, lev, packed)
+}
+
+/// Pre-verify and cache deletion-protection results for a kind-5 event's
+/// stored same-author `e` targets on a read transaction (for example on a
+/// parallel ingester thread), so the single writer hits the shared
+/// `ProtectionCache` without decompressing, repacking or verifying signatures
+/// inside its write transaction.
+pub fn prewarm_deletion_protection_ro(
+    txn: &RoTxn<'_>,
+    deletion: PackedEventView<'_>,
+) -> Result<(), DbError> {
+    if deletion.kind() != DELETION_KIND {
+        return Ok(());
+    }
+    let mut seen: HashSet<[u8; 32]> = HashSet::new();
+    let mut scan_err: Option<DbError> = None;
+    deletion.foreach_tag(|tag_name, tag_val| {
+        if scan_err.is_some() {
+            return false;
+        }
+        if tag_name != 'e' {
+            return true;
+        }
+        let Ok(id): Result<[u8; 32], _> = tag_val.try_into() else {
+            return true;
+        };
+        if !seen.insert(id) {
+            return true;
+        }
+        match lookup_event_by_id_ro(txn, tag_val) {
+            Ok(Some((lev, buf))) => {
+                if let Ok(other) = PackedEventView::new(&buf) {
+                    if other.kind() != VANISH_KIND
+                        && other.kind() != DELETION_KIND
+                        && other.pubkey() == deletion.pubkey()
+                    {
+                        if let Err(err) = is_deletion_protected_ro_at(txn, lev, other) {
+                            scan_err = Some(err);
+                            return false;
+                        }
+                    }
+                }
+            }
+            Ok(None) => {}
+            Err(err) => {
+                scan_err = Some(err);
+                return false;
+            }
+        }
+        true
+    });
+    if let Some(err) = scan_err {
+        return Err(err);
+    }
+    Ok(())
 }
 
 pub(crate) fn is_deletion_protected_rw(
@@ -158,5 +228,97 @@ mod tests {
         // A reader on the older snapshot still sees its own verified bytes.
         assert!(check(b"signed payload", false));
         assert_eq!(calls.get(), 2);
+    }
+
+    #[test]
+    fn prewarm_verifies_unique_targets_on_read_so_writer_hits_cache() {
+        use secp256k1::{Keypair, SecretKey, SECP256K1};
+        use serde_json::json;
+
+        let dir = tempfile::tempdir().unwrap();
+        let env = crate::Env::open(dir.path(), crate::EnvOptions::for_tests()).unwrap();
+        env.ensure_initialized().unwrap();
+        let key =
+            Keypair::from_secret_key(SECP256K1, &SecretKey::from_byte_array(&[42; 32]).unwrap());
+        let pubkey = hex::encode(key.x_only_public_key().0.serialize());
+        let sign = |kind: u64, created_at: u64, tags: serde_json::Value| {
+            let mut ev = json!({
+                "pubkey": pubkey,
+                "created_at": created_at,
+                "kind": kind,
+                "tags": tags,
+                "content": "nipd9 prewarm test",
+            });
+            let id = wok_event::event_id_hash(&ev).unwrap();
+            ev["id"] = json!(hex::encode(id));
+            ev["sig"] = json!(hex::encode(
+                SECP256K1.sign_schnorr_no_aux_rand(&id, &key).as_ref()
+            ));
+            let parsed =
+                wok_event::parse_and_verify_event(&ev, &EventLimits::default(), None, true, false)
+                    .unwrap();
+            (hex::encode(id), parsed.packed.into_bytes(), parsed.json)
+        };
+
+        let (protected_id, p_packed, p_json) = sign(1, 1_700_000_001, json!([["no_delete"]]));
+        let (normal_id, n_packed, n_json) = sign(1, 1_700_000_002, json!([]));
+        let mut seed = vec![
+            crate::EventToWrite::new(p_packed, p_json),
+            crate::EventToWrite::new(n_packed, n_json),
+        ];
+        let mut rw = env.begin_rw().unwrap();
+        crate::write_events(&mut rw, &mut crate::NoopNegentropy, &mut seed, false).unwrap();
+        rw.commit().unwrap();
+
+        // Kind-5 with duplicate `e` tags for both targets.
+        let (_, d_packed, d_json) = sign(
+            DELETION_KIND,
+            1_700_000_010,
+            json!([
+                ["e", protected_id],
+                ["e", protected_id],
+                ["e", normal_id],
+                ["e", normal_id],
+            ]),
+        );
+
+        // Prewarm on RoTxn verifies each unique target exactly once.
+        let ro = env.begin_ro().unwrap();
+        prewarm_deletion_protection_ro(&ro, PackedEventView::new(&d_packed).unwrap()).unwrap();
+        drop(ro);
+        let verifications_after_prewarm = env
+            .inner
+            .protection_cache
+            .lock()
+            .unwrap()
+            .payload_verifications;
+        assert_eq!(verifications_after_prewarm, 2);
+
+        // Writer hits the shared cache with zero additional verifications,
+        // keeps the protected event, and deletes the normal event.
+        let mut batch = vec![crate::EventToWrite::new(d_packed, d_json)];
+        let mut rw = env.begin_rw().unwrap();
+        crate::write_events(&mut rw, &mut crate::NoopNegentropy, &mut batch, false).unwrap();
+        rw.commit().unwrap();
+        assert_eq!(
+            env.inner
+                .protection_cache
+                .lock()
+                .unwrap()
+                .payload_verifications,
+            verifications_after_prewarm
+        );
+
+        let ro = env.begin_ro().unwrap();
+        assert!(
+            lookup_event_by_id_ro(&ro, &hex::decode(&protected_id).unwrap())
+                .unwrap()
+                .is_some()
+        );
+        assert!(
+            lookup_event_by_id_ro(&ro, &hex::decode(&normal_id).unwrap())
+                .unwrap()
+                .is_none()
+        );
     }
 }

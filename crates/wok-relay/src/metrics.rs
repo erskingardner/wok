@@ -50,6 +50,9 @@ settings! {
     PubkeyEventBurst => "relay.abuse.pubkey_event_burst",
     MaxEventSize => "events.max_event_size",
     MaxNumTags => "events.max_num_tags",
+    /// Kind-5 deletion requests with more `e`/`a` target tags than
+    /// `events.max_deletion_targets`.
+    MaxDeletionTargets => "events.max_deletion_targets",
     MaxTagValSize => "events.max_tag_val_size",
     RejectOlderThan => "events.reject_older_than_secs",
     RejectNewerThan => "events.reject_newer_than_secs",

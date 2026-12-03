@@ -190,6 +190,10 @@ struct DatabaseConfig {
     rocksdb: wok_db::RocksDbOptions,
 }
 
+fn default_max_deletion_targets() -> usize {
+    256
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct EventsConfig {
@@ -200,6 +204,10 @@ pub struct EventsConfig {
     pub ephemeral_lifetime_secs: u64,
     pub ephemeral_persistence: EphemeralPersistence,
     pub max_num_tags: usize,
+    /// Maximum `e` and `a` target tags permitted on a kind-5 deletion request;
+    /// zero is unlimited.
+    #[serde(default = "default_max_deletion_targets")]
+    pub max_deletion_targets: usize,
     pub max_tag_val_size: usize,
 }
 
@@ -503,6 +511,7 @@ impl Default for Config {
                 ephemeral_lifetime_secs: 300,
                 ephemeral_persistence: EphemeralPersistence::LiveOnly,
                 max_num_tags: wok_event::DEFAULT_MAX_NUM_TAGS,
+                max_deletion_targets: default_max_deletion_targets(),
                 max_tag_val_size: 1024,
             },
             observability: ObservabilityConfig {
@@ -2141,6 +2150,15 @@ impl Config {
                     "relay.abuse.max_stored_events_per_pubkey is zero — unlimited",
                 ));
             }
+        }
+        if zeroed(
+            self.events.max_deletion_targets as u64,
+            preset.events.max_deletion_targets as u64,
+        ) {
+            warnings.push(SettingWarning::new(
+                &["events.max_deletion_targets"],
+                "events.max_deletion_targets is zero — kind-5 deletion targets are bounded only by events.max_num_tags",
+            ));
         }
         let r = &self.relay;
         let pr = &preset.relay;
@@ -3992,6 +4010,8 @@ negentropy_enabled = true
         // where the file zeroes one its preset keeps.
         let cfg = Config::parse_toml("[relay.abuse]\nmax_stored_events = 0\n").unwrap();
         assert!(cfg.zero_guard_warnings().is_empty());
+        let cfg = Config::parse_toml("[events]\nmax_deletion_targets = 0\n").unwrap();
+        assert!(warns_about(&cfg, "events.max_deletion_targets"));
         for field in [
             "connection_rate_per_second",
             "connection_burst",

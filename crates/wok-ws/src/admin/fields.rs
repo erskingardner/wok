@@ -215,6 +215,13 @@ pub(super) const SECTIONS: &[Section] = &[
                 &[Input::new("events", "max_num_tags", "events.max_num_tags", Unit::Count).nip11(&["max_event_tags"])],
             ),
             field(
+                "Targets per deletion request",
+                "The most e and a target tags one kind-5 deletion request may carry.",
+                "Bulk deletion clients must split large deletions into smaller batches.",
+                "One kind-5 event can trigger thousands of payload lookups and signature verifications.",
+                &[Input::new("events", "max_deletion_targets", "events.max_deletion_targets", Unit::Count).off()],
+            ),
+            field(
                 "Longest tag value",
                 "The longest value of one tag. An addressable event's d tag must leave room for the a tag that names it.",
                 "One long r, t or a tag gets the whole event refused.",

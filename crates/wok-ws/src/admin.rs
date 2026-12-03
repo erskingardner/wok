@@ -62,6 +62,7 @@ struct EventsPatch {
     ephemeral_lifetime_secs: Option<u64>,
     ephemeral_persistence: Option<EphemeralPersistence>,
     max_num_tags: Option<usize>,
+    max_deletion_targets: Option<usize>,
     max_tag_val_size: Option<usize>,
 }
 
@@ -611,6 +612,7 @@ fn dashboard_config(cfg: &Config) -> serde_json::Value {
             "ephemeral_lifetime_secs": cfg.events.ephemeral_lifetime_secs,
             "ephemeral_persistence": cfg.events.ephemeral_persistence,
             "max_num_tags": cfg.events.max_num_tags,
+            "max_deletion_targets": cfg.events.max_deletion_targets,
             "max_tag_val_size": cfg.events.max_tag_val_size,
         },
         "limits": {
@@ -819,6 +821,9 @@ fn apply_patch(config: &mut Config, patch: ConfigPatch) {
         }
         if let Some(value) = events.max_num_tags {
             config.events.max_num_tags = value;
+        }
+        if let Some(value) = events.max_deletion_targets {
+            config.events.max_deletion_targets = value;
         }
         if let Some(value) = events.max_tag_val_size {
             config.events.max_tag_val_size = value;

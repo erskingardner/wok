@@ -44,6 +44,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `error: internal storage error` to clients instead of exposing raw RocksDB
   error strings.
 
+### Security
+
+- Update `url` to 2.5.9 (RUSTSEC-2026-0592, stack overflow in `Url::origin()`
+  on nested `blob:` URLs; Wok only calls `Url::origin()` on operator-configured
+  URLs), update `rustix` to 1.1.6 (RUSTSEC-2026-0486, `xattr` zero-length
+  buffer UB; unused by Wok), update yanked `pin-project-lite` to 0.2.19, and
+  remove unmaintained `chrono` (RUSTSEC-2026-0543) by formatting `wok-bench`'s
+  manifest timestamp with `std::time::SystemTime`.
+
 ## [0.8.0-rc.1] - 2026-11-06
 
 ### Changed

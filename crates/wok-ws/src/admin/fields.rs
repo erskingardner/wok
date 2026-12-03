@@ -467,6 +467,13 @@ pub(super) const SECTIONS: &[Section] = &[
                 &ADDRESS_CONNECTION,
             ),
             field(
+                "Open connections",
+                "Total WebSocket connections the relay may hold open at once across all network addresses.",
+                "Legitimate clients are refused during traffic spikes.",
+                "Distributed floods across many addresses can exhaust memory and file descriptors.",
+                &[Input::new("abuse", "max_connections", "relay.abuse.max_connections", Unit::Count).off()],
+            ),
+            field(
                 "Open connections per address",
                 "WebSocket connections one address may hold open at once. Each has its own queued messages, outbound queue and subscriptions.",
                 "Users behind the same carrier NAT, office or VPN are refused new connections. Behind a proxy without a client address header, every client shares one cap.",

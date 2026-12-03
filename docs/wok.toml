@@ -45,6 +45,16 @@ preset = "public"
 # Existing LMDB needs explicit offline migration to a new directory.
 # [database]
 # path = "/var/lib/wok/db"
+#
+# Startup-only RocksDB memory and WAL targets. Defaults are sized for modest
+# hosts (512 MiB block cache, row cache off, 128 MiB memtables, 256 MiB WAL).
+# Scale up on dedicated high-RAM servers (for example, 4-8 GiB block cache,
+# 1-2 GiB memtables and 512 MiB-1 GiB WAL on 32 GiB+ hosts).
+# [database.rocksdb]
+# block_cache_bytes = 536870912
+# row_cache_bytes = 0
+# total_memtable_bytes = 134217728
+# max_total_wal_bytes = 268435456
 
 # The operator dashboard at /admin; see docs/admin-dashboard.md.
 # [admin]

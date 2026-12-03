@@ -36,6 +36,9 @@ macro_rules! settings {
 settings! {
     // Connections.
     ConnectionBurst => "relay.abuse.connection_burst",
+    /// WebSocket upgrades refused because total open network connections
+    /// reached `relay.abuse.max_connections`.
+    MaxConnections => "relay.abuse.max_connections",
     /// WebSocket upgrades from an address that holds the most connections
     /// it may keep open.
     MaxConnectionsPerAddress => "relay.abuse.max_connections_per_address",
@@ -453,6 +456,21 @@ pub struct Metrics {
     /// Bytes the writer's committed event transactions sent to storage,
     /// where the OS reports it.
     pub writer_storage_bytes_total: AtomicU64,
+    /// Writer event batches that failed to open or commit a storage transaction.
+    pub writer_commit_errors_total: AtomicU64,
+    /// RocksDB operational gauges sampled on the writer OS thread.
+    pub rocksdb_block_cache_capacity_bytes: AtomicU64,
+    pub rocksdb_block_cache_usage_bytes: AtomicU64,
+    pub rocksdb_block_cache_pinned_usage_bytes: AtomicU64,
+    pub rocksdb_row_cache_usage_bytes: AtomicU64,
+    pub rocksdb_row_cache_pinned_usage_bytes: AtomicU64,
+    pub rocksdb_memtables_bytes: AtomicU64,
+    pub rocksdb_table_readers_mem_bytes: AtomicU64,
+    pub rocksdb_l0_files: AtomicU64,
+    pub rocksdb_pending_compaction_bytes: AtomicU64,
+    pub rocksdb_running_compactions: AtomicU64,
+    pub rocksdb_running_flushes: AtomicU64,
+    pub rocksdb_background_errors: AtomicU64,
     pub history: MetricsHistory,
 }
 
@@ -506,6 +524,34 @@ impl Metrics {
     /// Count one refusal by `setting`.
     pub fn refused(&self, setting: Setting) {
         self.refusals.add(setting, 1);
+    }
+
+    /// Publish the latest RocksDB operational sample into the atomic gauges.
+    pub fn update_rocksdb(&self, sample: wok_db::RocksDbMetrics) {
+        self.rocksdb_block_cache_capacity_bytes
+            .store(sample.block_cache_capacity_bytes, Ordering::Relaxed);
+        self.rocksdb_block_cache_usage_bytes
+            .store(sample.block_cache_usage_bytes, Ordering::Relaxed);
+        self.rocksdb_block_cache_pinned_usage_bytes
+            .store(sample.block_cache_pinned_usage_bytes, Ordering::Relaxed);
+        self.rocksdb_row_cache_usage_bytes
+            .store(sample.row_cache_usage_bytes, Ordering::Relaxed);
+        self.rocksdb_row_cache_pinned_usage_bytes
+            .store(sample.row_cache_pinned_usage_bytes, Ordering::Relaxed);
+        self.rocksdb_memtables_bytes
+            .store(sample.memtables_bytes, Ordering::Relaxed);
+        self.rocksdb_table_readers_mem_bytes
+            .store(sample.table_readers_mem_bytes, Ordering::Relaxed);
+        self.rocksdb_l0_files
+            .store(sample.l0_files, Ordering::Relaxed);
+        self.rocksdb_pending_compaction_bytes
+            .store(sample.pending_compaction_bytes, Ordering::Relaxed);
+        self.rocksdb_running_compactions
+            .store(sample.running_compactions, Ordering::Relaxed);
+        self.rocksdb_running_flushes
+            .store(sample.running_flushes, Ordering::Relaxed);
+        self.rocksdb_background_errors
+            .store(sample.background_errors, Ordering::Relaxed);
     }
 
     pub fn record_history(&self) {
@@ -690,8 +736,60 @@ impl Metrics {
                 "# HELP wok_writer_storage_bytes_total Bytes the writer's committed event transactions sent to storage (Linux only)\n",
                 "# TYPE wok_writer_storage_bytes_total counter\n",
                 "wok_writer_storage_bytes_total {}\n",
+                "# HELP wok_writer_commit_errors_total Writer event batches that failed to commit to storage\n",
+                "# TYPE wok_writer_commit_errors_total counter\n",
+                "wok_writer_commit_errors_total {}\n",
+                "# HELP wok_rocksdb_block_cache_capacity_bytes Configured capacity of the shared RocksDB block cache\n",
+                "# TYPE wok_rocksdb_block_cache_capacity_bytes gauge\n",
+                "wok_rocksdb_block_cache_capacity_bytes {}\n",
+                "# HELP wok_rocksdb_block_cache_usage_bytes Current memory used by the shared RocksDB block cache\n",
+                "# TYPE wok_rocksdb_block_cache_usage_bytes gauge\n",
+                "wok_rocksdb_block_cache_usage_bytes {}\n",
+                "# HELP wok_rocksdb_block_cache_pinned_usage_bytes Memory pinned in the shared RocksDB block cache\n",
+                "# TYPE wok_rocksdb_block_cache_pinned_usage_bytes gauge\n",
+                "wok_rocksdb_block_cache_pinned_usage_bytes {}\n",
+                "# HELP wok_rocksdb_row_cache_usage_bytes Current memory used by the RocksDB row cache\n",
+                "# TYPE wok_rocksdb_row_cache_usage_bytes gauge\n",
+                "wok_rocksdb_row_cache_usage_bytes {}\n",
+                "# HELP wok_rocksdb_row_cache_pinned_usage_bytes Memory pinned in the RocksDB row cache\n",
+                "# TYPE wok_rocksdb_row_cache_pinned_usage_bytes gauge\n",
+                "wok_rocksdb_row_cache_pinned_usage_bytes {}\n",
+                "# HELP wok_rocksdb_memtables_bytes Current bytes in active and immutable RocksDB memtables across column families\n",
+                "# TYPE wok_rocksdb_memtables_bytes gauge\n",
+                "wok_rocksdb_memtables_bytes {}\n",
+                "# HELP wok_rocksdb_table_readers_mem_bytes Estimated memory used by RocksDB table readers outside the block cache\n",
+                "# TYPE wok_rocksdb_table_readers_mem_bytes gauge\n",
+                "wok_rocksdb_table_readers_mem_bytes {}\n",
+                "# HELP wok_rocksdb_l0_files Number of Level-0 SST files across RocksDB column families\n",
+                "# TYPE wok_rocksdb_l0_files gauge\n",
+                "wok_rocksdb_l0_files {}\n",
+                "# HELP wok_rocksdb_pending_compaction_bytes Estimated bytes pending RocksDB compaction across column families\n",
+                "# TYPE wok_rocksdb_pending_compaction_bytes gauge\n",
+                "wok_rocksdb_pending_compaction_bytes {}\n",
+                "# HELP wok_rocksdb_running_compactions RocksDB background compactions currently running\n",
+                "# TYPE wok_rocksdb_running_compactions gauge\n",
+                "wok_rocksdb_running_compactions {}\n",
+                "# HELP wok_rocksdb_running_flushes RocksDB background memtable flushes currently running\n",
+                "# TYPE wok_rocksdb_running_flushes gauge\n",
+                "wok_rocksdb_running_flushes {}\n",
+                "# HELP wok_rocksdb_background_errors Total RocksDB background errors reported across column families\n",
+                "# TYPE wok_rocksdb_background_errors gauge\n",
+                "wok_rocksdb_background_errors {}\n",
             ),
             g(&self.writer_storage_bytes_total),
+            g(&self.writer_commit_errors_total),
+            g(&self.rocksdb_block_cache_capacity_bytes),
+            g(&self.rocksdb_block_cache_usage_bytes),
+            g(&self.rocksdb_block_cache_pinned_usage_bytes),
+            g(&self.rocksdb_row_cache_usage_bytes),
+            g(&self.rocksdb_row_cache_pinned_usage_bytes),
+            g(&self.rocksdb_memtables_bytes),
+            g(&self.rocksdb_table_readers_mem_bytes),
+            g(&self.rocksdb_l0_files),
+            g(&self.rocksdb_pending_compaction_bytes),
+            g(&self.rocksdb_running_compactions),
+            g(&self.rocksdb_running_flushes),
+            g(&self.rocksdb_background_errors),
         ));
         out.push_str(concat!(
             "# HELP wok_refusals_total Requests and events refused, by the config key that refused them\n",

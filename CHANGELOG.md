@@ -7,6 +7,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Lower default `[database.rocksdb]` targets to 512 MiB block cache, row cache
+  disabled, 128 MiB aggregate memtables and 256 MiB WAL flush trigger so
+  unconfigured installs fit modest hosts; document scaling guidance in
+  `docs/wok.toml`.
+- Rotate RocksDB's internal `LOG` file at 16 MiB and retain at most 5 files so
+  long-running relays do not accumulate an unbounded info log.
+
+### Added
+
+- Export live RocksDB operational gauges in Prometheus `/metrics` (block/row
+  cache capacity and usage, memtables, table readers, Level-0 files, pending
+  compaction bytes, running compactions/flushes, and background errors),
+  sampled on the writer's maintenance tick.
+- Add `relay.abuse.max_connections` (default `4096`, `0` = unlimited) to cap
+  total open WebSocket connections across all network addresses, wired into
+  `wok_refusals_total`, `zero-guards` warnings, and the admin dashboard.
+
+### Fixed
+
+- Log writer storage commit failures server-side with `tracing::error!`, count
+  them in `wok_writer_commit_errors_total`, and return a generic
+  `error: internal storage error` to clients instead of exposing raw RocksDB
+  error strings.
+
 ## [0.8.0-rc.1] - 2026-11-06
 
 ### Changed

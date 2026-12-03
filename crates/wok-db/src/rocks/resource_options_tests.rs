@@ -184,3 +184,67 @@ fn aggregate_target_flushes_below_the_unchanged_per_cf_buffer() {
         assert_eq!(tx.get(dbi, &record.to_be_bytes()).unwrap().unwrap(), value);
     }
 }
+
+#[test]
+fn writable_open_bounds_rocksdb_info_log_rotation() {
+    let dir = tempfile::tempdir().unwrap();
+    let env = Env::open(
+        dir.path(),
+        EnvOptions {
+            rocksdb: small(),
+            ..EnvOptions::for_tests()
+        },
+    )
+    .unwrap();
+    drop(env);
+    let options_file = std::fs::read_dir(dir.path())
+        .unwrap()
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .find(|path| {
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.starts_with("OPTIONS-"))
+        })
+        .expect("RocksDB OPTIONS file");
+    let contents = std::fs::read_to_string(&options_file).unwrap();
+    assert!(
+        contents.contains("max_log_file_size=16777216\n"),
+        "expected bounded max_log_file_size in {}",
+        options_file.display()
+    );
+    assert!(
+        contents.contains("keep_log_file_num=5\n"),
+        "expected bounded keep_log_file_num in {}",
+        options_file.display()
+    );
+}
+
+#[test]
+fn rocksdb_metrics_reports_cache_memtables_and_background_errors() {
+    let dir = tempfile::tempdir().unwrap();
+    let rocksdb = small();
+    let env = Env::open(
+        dir.path(),
+        EnvOptions {
+            rocksdb,
+            ..EnvOptions::for_tests()
+        },
+    )
+    .unwrap();
+    env.ensure_initialized().unwrap();
+    let mut events = vec![signed(0)];
+    let mut write = env.begin_rw().unwrap();
+    crate::write_events(&mut write, &mut NoopNegentropy, &mut events, false).unwrap();
+    write.commit().unwrap();
+
+    let metrics = env.rocksdb_metrics();
+    assert_eq!(
+        metrics.block_cache_capacity_bytes,
+        rocksdb.block_cache_bytes as u64
+    );
+    assert_eq!(metrics.row_cache_usage_bytes, 0);
+    assert_eq!(metrics.row_cache_pinned_usage_bytes, 0);
+    assert!(metrics.memtables_bytes > 0);
+    assert_eq!(metrics.background_errors, 0);
+}

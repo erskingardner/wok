@@ -139,9 +139,21 @@ struct State {
     checks: u64,
 }
 
+/// The cap that refused a WebSocket connection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConnectionRefusal {
+    /// Total open network connections reached `relay.abuse.max_connections`.
+    MaxConnections,
+    /// Open connections from this address reached
+    /// `relay.abuse.max_connections_per_address`.
+    MaxConnectionsPerAddress,
+}
+
 /// The WebSocket connections each address holds open.
 #[derive(Debug, Default)]
 struct OpenConnections {
+    /// Total open network connections across all addresses.
+    total: u32,
     /// By the address each connection came from.
     by_ip: HashMap<IpAddr, u32>,
     /// The same, summed by [`Principal`] under `ipv6_prefix_len`. The prefix
@@ -167,6 +179,7 @@ impl OpenConnections {
     }
 
     fn release(&mut self, ip: IpAddr) {
+        self.total = self.total.saturating_sub(1);
         decrement(&mut self.by_ip, &ip);
         decrement(
             &mut self.by_principal,
@@ -236,35 +249,38 @@ impl AbuseController {
     }
 
     /// Count a connection from `source` until the returned slot drops, or
-    /// `None`, counting nothing, when its address already holds
-    /// `max_connections_per_address` of them. Connections are counted while
-    /// the cap is off too, so turning it on counts those already open.
+    /// refuse it, counting nothing, when its address already holds
+    /// `max_connections_per_address` of them or total network connections
+    /// already hold `max_connections`. Connections are counted while the caps
+    /// are off too, so turning them on counts those already open.
     /// Unix-socket connections carry no address and are not counted.
     pub fn hold_connection(
         &self,
         source: &TransportSource,
         cfg: &AbuseConfig,
-    ) -> Option<ConnectionSlot> {
+    ) -> Result<ConnectionSlot, ConnectionRefusal> {
         let TransportSource::Ip(ip) = source else {
-            return Some(ConnectionSlot { held: None });
+            return Ok(ConnectionSlot { held: None });
         };
-        let cap = if cfg.enabled {
-            cfg.max_connections_per_address
+        let (per_address_cap, global_cap) = if cfg.enabled {
+            (cfg.max_connections_per_address, cfg.max_connections)
         } else {
-            0
+            (0, 0)
         };
         let mut open = self.open.lock();
         open.rekey(cfg.ipv6_prefix_len);
-        let count = open
-            .by_principal
-            .entry(Principal::address(*ip, cfg.ipv6_prefix_len))
-            .or_insert(0);
-        if cap != 0 && *count >= cap {
-            return None;
+        let principal = Principal::address(*ip, cfg.ipv6_prefix_len);
+        let addr_count = open.by_principal.get(&principal).copied().unwrap_or(0);
+        if per_address_cap != 0 && addr_count >= per_address_cap {
+            return Err(ConnectionRefusal::MaxConnectionsPerAddress);
         }
-        *count += 1;
+        if global_cap != 0 && open.total >= global_cap {
+            return Err(ConnectionRefusal::MaxConnections);
+        }
+        open.total = open.total.saturating_add(1);
+        *open.by_principal.entry(principal).or_insert(0) += 1;
         *open.by_ip.entry(*ip).or_insert(0) += 1;
-        Some(ConnectionSlot {
+        Ok(ConnectionSlot {
             held: Some((self.open.clone(), *ip)),
         })
     }
@@ -461,30 +477,34 @@ mod tests {
         let limiter = AbuseController::default();
         let first = limiter.hold_connection(&source("192.0.2.1"), &cfg);
         let second = limiter.hold_connection(&source("192.0.2.1"), &cfg);
-        assert!(first.is_some() && second.is_some());
-        assert!(limiter
-            .hold_connection(&source("192.0.2.1"), &cfg)
-            .is_none());
+        assert!(first.is_ok() && second.is_ok());
+        assert_eq!(
+            limiter
+                .hold_connection(&source("192.0.2.1"), &cfg)
+                .unwrap_err(),
+            ConnectionRefusal::MaxConnectionsPerAddress
+        );
         // Another address, and the other end of the same /64, are keyed
         // like every per-address budget.
-        assert!(limiter
-            .hold_connection(&source("192.0.2.2"), &cfg)
-            .is_some());
+        assert!(limiter.hold_connection(&source("192.0.2.2"), &cfg).is_ok());
         let v6 = [
             limiter.hold_connection(&source("2001:db8:1:1::1"), &cfg),
             limiter.hold_connection(&source("2001:db8:1:1:ffff::2"), &cfg),
         ];
-        assert!(v6.iter().all(Option::is_some));
-        assert!(limiter
-            .hold_connection(&source("2001:db8:1:1::3"), &cfg)
-            .is_none());
+        assert!(v6.iter().all(Result::is_ok));
+        assert_eq!(
+            limiter
+                .hold_connection(&source("2001:db8:1:1::3"), &cfg)
+                .unwrap_err(),
+            ConnectionRefusal::MaxConnectionsPerAddress
+        );
         assert!(limiter
             .hold_connection(&source("2001:db8:1:2::1"), &cfg)
-            .is_some());
+            .is_ok());
         // A connection that ends gives its place back.
         drop(first);
         let third = limiter.hold_connection(&source("192.0.2.1"), &cfg);
-        assert!(third.is_some());
+        assert!(third.is_ok());
         drop((second, third));
         let ip: IpAddr = "192.0.2.1".parse().unwrap();
         let open = limiter.open.lock();
@@ -495,30 +515,67 @@ mod tests {
         drop(open);
         // Unix sockets are not counted.
         cfg.max_connections_per_address = 1;
+        cfg.max_connections = 1;
         let unix: Vec<_> = (0..3)
             .map(|_| limiter.hold_connection(&TransportSource::Unix, &cfg))
             .collect();
-        assert!(unix.iter().all(Option::is_some));
+        assert!(unix.iter().all(Result::is_ok));
     }
 
     #[test]
     fn connections_are_counted_while_the_cap_is_off() {
         let mut cfg = crate::Config::default().relay.abuse;
         cfg.max_connections_per_address = 0;
+        cfg.max_connections = 0;
         let limiter = AbuseController::default();
         let open: Vec<_> = (0..3)
             .map(|_| limiter.hold_connection(&source("192.0.2.1"), &cfg))
             .collect();
-        assert!(open.iter().all(Option::is_some));
+        assert!(open.iter().all(Result::is_ok));
         cfg.max_connections_per_address = 3;
         cfg.enabled = false;
-        assert!(limiter
-            .hold_connection(&source("192.0.2.1"), &cfg)
-            .is_some());
+        assert!(limiter.hold_connection(&source("192.0.2.1"), &cfg).is_ok());
         cfg.enabled = true;
-        assert!(limiter
-            .hold_connection(&source("192.0.2.1"), &cfg)
-            .is_none());
+        assert_eq!(
+            limiter
+                .hold_connection(&source("192.0.2.1"), &cfg)
+                .unwrap_err(),
+            ConnectionRefusal::MaxConnectionsPerAddress
+        );
+        // Enabling the global cap also counts connections already open.
+        cfg.max_connections = 3;
+        assert_eq!(
+            limiter
+                .hold_connection(&source("192.0.2.2"), &cfg)
+                .unwrap_err(),
+            ConnectionRefusal::MaxConnections
+        );
+        assert!(!limiter
+            .open
+            .lock()
+            .by_ip
+            .contains_key(&"192.0.2.2".parse::<IpAddr>().unwrap()));
+    }
+
+    #[test]
+    fn global_connection_cap_counts_across_addresses_and_releases_on_drop() {
+        let mut cfg = crate::Config::default().relay.abuse;
+        cfg.max_connections = 2;
+        cfg.max_connections_per_address = 10;
+        let limiter = AbuseController::default();
+        let first = limiter.hold_connection(&source("192.0.2.1"), &cfg).unwrap();
+        let second = limiter.hold_connection(&source("192.0.2.2"), &cfg).unwrap();
+        assert_eq!(
+            limiter
+                .hold_connection(&source("192.0.2.3"), &cfg)
+                .unwrap_err(),
+            ConnectionRefusal::MaxConnections
+        );
+        drop(first);
+        let third = limiter.hold_connection(&source("192.0.2.3"), &cfg);
+        assert!(third.is_ok());
+        drop((second, third));
+        assert_eq!(limiter.open.lock().total, 0);
     }
 
     #[test]
@@ -532,30 +589,39 @@ mod tests {
             limiter.hold_connection(&source("2001:db8:1:1::1"), &cfg),
         ];
         let other = limiter.hold_connection(&source("2001:db8:1:1::2"), &cfg);
-        assert!(held.iter().chain([&other]).all(Option::is_some));
+        assert!(held.iter().chain([&other]).all(Result::is_ok));
         // Widened to the /64, the network already holds three.
         cfg.ipv6_prefix_len = 64;
-        assert!(limiter
-            .hold_connection(&source("2001:db8:1:1::3"), &cfg)
-            .is_none());
+        assert_eq!(
+            limiter
+                .hold_connection(&source("2001:db8:1:1::3"), &cfg)
+                .unwrap_err(),
+            ConnectionRefusal::MaxConnectionsPerAddress
+        );
         // Narrowed again, each address counts its own.
         cfg.ipv6_prefix_len = 128;
-        assert!(limiter
-            .hold_connection(&source("2001:db8:1:1::1"), &cfg)
-            .is_none());
+        assert_eq!(
+            limiter
+                .hold_connection(&source("2001:db8:1:1::1"), &cfg)
+                .unwrap_err(),
+            ConnectionRefusal::MaxConnectionsPerAddress
+        );
         let third = limiter.hold_connection(&source("2001:db8:1:1::3"), &cfg);
-        assert!(third.is_some());
+        assert!(third.is_ok());
         // Slots taken under one prefix are given back under another.
         cfg.ipv6_prefix_len = 64;
         drop((held, third));
         let fourth = limiter.hold_connection(&source("2001:db8:1:1::4"), &cfg);
-        assert!(fourth.is_some());
-        assert!(limiter
-            .hold_connection(&source("2001:db8:1:1::5"), &cfg)
-            .is_none());
+        assert!(fourth.is_ok());
+        assert_eq!(
+            limiter
+                .hold_connection(&source("2001:db8:1:1::5"), &cfg)
+                .unwrap_err(),
+            ConnectionRefusal::MaxConnectionsPerAddress
+        );
         drop((other, fourth));
         let open = limiter.open.lock();
-        assert!(open.by_ip.is_empty() && open.by_principal.is_empty());
+        assert!(open.by_ip.is_empty() && open.by_principal.is_empty() && open.total == 0);
     }
 
     #[test]

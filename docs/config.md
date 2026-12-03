@@ -544,6 +544,7 @@ counted under its `_burst` key.
 | `relay.abuse.count_burst` | `50` | The same, at once. | As above. | — |
 | `relay.abuse.connection_rate_per_second` | `10` | Handshake CPU and memory: new connections, and plain HTTP requests, from one address. | Shared networks fail to reconnect after an outage. | — |
 | `relay.abuse.connection_burst` | `50` | The same, at once. | As above. | — |
+| `relay.abuse.max_connections` | `4096` | Memory and file descriptors: the total WebSocket connections the relay holds open at once across all network addresses. An upgrade past it gets 429 `rate-limited: too many open connections`. `0` is unlimited. | Legitimate clients are refused during traffic spikes. | — |
 | `relay.abuse.max_connections_per_address` | `256` | Memory and file descriptors: the WebSocket connections one address holds open at once. Each has its own queued messages, outbound queue and subscriptions, so this bounds how far one host multiplies them. An upgrade past it gets 429 `rate-limited: too many connections from this address`. `0` is unlimited. | Users behind one carrier NAT, office or VPN are refused new connections. Behind a proxy without `relay.real_ip_header`, every client shares one cap. | — |
 | `relay.abuse.event_rate_per_second` | `50` | Signature-check CPU and write volume: EVENT and AUTH from one address. | Marmot group invites (a commit plus a Welcome per new member) and bulk publishing fail. | — |
 | `relay.abuse.event_burst` | `100` | The same, at once. `marmot` uses 300, for one inviter's commit plus about 250 Welcomes. | As above. | — |
@@ -854,10 +855,10 @@ RocksDB; native cache/buffer settings are described in [storage](rocksdb-experim
 | `database.path` | `"./wok-db/"` | Wok-owned RocksDB directory. LMDB requires explicit offline migration to a new directory. |
 | `database.max_readers` | `256` | Legacy LMDB reader-slot setting; accepted but ignored by RocksDB. |
 | `database.no_read_ahead` | `false` | Legacy LMDB read-ahead setting; accepted but ignored by RocksDB. |
-| `database.rocksdb.block_cache_bytes` | `8589934592` | Shared native block-cache capacity (8 GiB). Must be positive. |
-| `database.rocksdb.row_cache_bytes` | `2147483648` | Native row-cache capacity (2 GiB); `0` disables it. |
-| `database.rocksdb.total_memtable_bytes` | `2147483648` | Aggregate write-buffer flush target (2 GiB). Must be positive. |
-| `database.rocksdb.max_total_wal_bytes` | `1073741824` | Native WAL-size flush trigger (1 GiB). Must be positive. |
+| `database.rocksdb.block_cache_bytes` | `536870912` | Shared native block-cache capacity (512 MiB). Must be positive. |
+| `database.rocksdb.row_cache_bytes` | `0` | Native row-cache capacity; `0` disables it. |
+| `database.rocksdb.total_memtable_bytes` | `134217728` | Aggregate write-buffer flush target (128 MiB). Must be positive. |
+| `database.rocksdb.max_total_wal_bytes` | `268435456` | Native WAL-size flush trigger (256 MiB). Must be positive. |
 
 Set the native keys in a `[database.rocksdb]` table. They apply to the relay and
 configuration-based maintenance commands, require a restart, and do not alter the

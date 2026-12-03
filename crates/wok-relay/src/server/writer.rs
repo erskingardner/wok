@@ -50,6 +50,7 @@ pub(super) fn run_writer(
     tag_kind.recheck(&env, &metrics, cfg.read().relay.tag_kind_index_enabled);
     let mut search = SearchBuild::new();
     search.recheck(&env, &metrics, cfg.read().relay.search_enabled);
+    metrics.update_rocksdb(env.rocksdb_metrics());
     let mut storage_writes = ThreadStorageWrites::open();
     let mut stop = false;
     while !stop {
@@ -136,6 +137,7 @@ pub(super) fn run_writer(
             run_maintenance(&env, &cfg_snap, &mut maintenance_cursor);
             tag_kind.recheck(&env, &metrics, cfg_snap.relay.tag_kind_index_enabled);
             search.recheck(&env, &metrics, cfg_snap.relay.search_enabled);
+            metrics.update_rocksdb(env.rocksdb_metrics());
         }
         let vanish_policy = cfg_snap.vanish_policy();
         // A valid vanish request and an ephemeral gift wrap can arrive in the
@@ -596,6 +598,14 @@ pub(super) fn run_writer(
             Ok(None) => continue,
             Err(error) => {
                 // The transaction aborted; nothing was written this batch.
+                tracing::error!(
+                    %error,
+                    batch_events = events.len(),
+                    "writer batch commit failed"
+                );
+                metrics
+                    .writer_commit_errors_total
+                    .fetch_add(1, Ordering::Relaxed);
                 for event in &events {
                     let conn_id = &event.context;
                     let id_hex = PackedEventView::new(&event.packed)
@@ -606,7 +616,7 @@ pub(super) fn run_writer(
                         RelayMessage::Ok {
                             event_id: id_hex,
                             accepted: false,
-                            message: format!("error: {error}"),
+                            message: "error: internal storage error".to_string(),
                         },
                         &metrics,
                     );
@@ -2466,5 +2476,55 @@ mod tests {
         assert_eq!(metrics.search_index_lag_events.load(Ordering::Relaxed), 0);
         let report = wok_db::check_integrity(&env.begin_ro().unwrap()).unwrap();
         assert!(report.ok(), "{:?}", report.issues);
+    }
+
+    #[test]
+    fn storage_commit_error_is_sanitized_for_clients() {
+        let (dir, env) = unsearched_database(0);
+        drop(env);
+        let ro_env = Env::open(
+            dir.path(),
+            wok_db::EnvOptions {
+                read_only: true,
+                ..wok_db::EnvOptions::for_tests()
+            },
+        )
+        .unwrap();
+        let config = Config {
+            db: dir.path().to_path_buf(),
+            ..Config::default()
+        };
+        let conns = Arc::new(ConnTable::new());
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        conns.insert(1, Outbound::new(tx, 0));
+        let metrics = Arc::new(Metrics::default());
+        let (writer_tx, writer_rx) = bounded(2);
+        writer_tx.send(add_hello(1)).unwrap();
+        drop(writer_tx);
+        let moderation = moderation(&ro_env);
+        run_writer(
+            ro_env,
+            Arc::new(parking_lot::RwLock::new(config)),
+            conns,
+            metrics.clone(),
+            writer_rx,
+            Vec::new(),
+            moderation,
+            TAG_KIND_STEP,
+        );
+        let reply: Value = serde_json::from_str(&rx.try_recv().unwrap().into_text()).unwrap();
+        assert_eq!(reply[0], "OK");
+        assert_eq!(reply[2], false);
+        assert_eq!(reply[3], "error: internal storage error", "{reply:?}");
+        assert_eq!(
+            metrics.writer_commit_errors_total.load(Ordering::Relaxed),
+            1
+        );
+        assert!(metrics
+            .render()
+            .contains("\nwok_writer_commit_errors_total 1\n"));
+        assert!(metrics
+            .render()
+            .contains("\nwok_rocksdb_block_cache_capacity_bytes "));
     }
 }

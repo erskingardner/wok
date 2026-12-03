@@ -12,8 +12,8 @@ mod sub_gate;
 use sub_gate::{Current, Ns, SubGate};
 
 use crate::abuse::{
-    leading_zero_bits, AbuseController, Admission, BudgetKind, ConnectionBudgets, ConnectionSlot,
-    Refusal, Request,
+    leading_zero_bits, AbuseController, Admission, BudgetKind, ConnectionBudgets,
+    ConnectionRefusal, ConnectionSlot, Refusal, Request,
 };
 use crate::config::AccessPolicy;
 use crate::config::{Config, EphemeralPersistence};
@@ -1329,16 +1329,22 @@ impl RelayHandle {
         admitted
     }
 
-    /// Count a connection against its address's
-    /// `relay.abuse.max_connections_per_address` while the returned slot
-    /// lives: a transport takes it before it upgrades and keeps it until the
-    /// connection ends. `None` when the address already holds that many.
-    pub fn hold_connection(&self, source: &TransportSource) -> Option<ConnectionSlot> {
+    /// Count a connection against `relay.abuse.max_connections_per_address`
+    /// and `relay.abuse.max_connections` while the returned slot lives: a
+    /// transport takes it before it upgrades and keeps it until the connection
+    /// ends.
+    pub fn hold_connection(
+        &self,
+        source: &TransportSource,
+    ) -> Result<ConnectionSlot, ConnectionRefusal> {
         let slot = self
             .abuse
             .hold_connection(source, &self.config.read().relay.abuse);
-        if slot.is_none() {
-            self.metrics.refused(Setting::MaxConnectionsPerAddress);
+        if let Err(refusal) = slot {
+            self.metrics.refused(match refusal {
+                ConnectionRefusal::MaxConnections => Setting::MaxConnections,
+                ConnectionRefusal::MaxConnectionsPerAddress => Setting::MaxConnectionsPerAddress,
+            });
         }
         slot
     }

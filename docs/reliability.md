@@ -159,7 +159,7 @@ are 768 MiB relay RSS and 512 MiB database size. `--max-db-mib` records an expli
 whole-database allowance in the manifest. To diagnose the unmodified production
 defaults instead, select `--rocksdb-profile native-defaults --max-db-mib 2048`:
 this emits no native overrides and leaves disk allowance above the default
-1-GiB WAL flush target. It inherits the allocator environment without overriding
+WAL flush target. It inherits the allocator environment without overriding
 it; the manifest records the effective value. The RSS and memory-growth checks
 remain identical, so
 that diagnostic can fail those checks while buffers are filling. It does not

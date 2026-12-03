@@ -102,10 +102,11 @@ Keep the entire checkpoint directory and its physical format together. New
 native directories use `0700`; writable opens remove other-user access from the
 directory. Read-only import does not alter source permissions.
 
-The native defaults use a shared 8-GiB hyper-clock block cache, 2-GiB row cache,
+The native defaults use a shared 512-MiB hyper-clock block cache, no row cache,
 4-KiB blocks, Bloom filters, binary/hash data-block indexes, LZ4 compression,
 dynamic levels, up to eight background jobs/four subcompactions, 64-MiB per-family
-write buffers, a 2-GiB total write-buffer target and a 1-GiB WAL target. These are
+write buffers, a 128-MiB total write-buffer target, a 256-MiB WAL target, and
+16-MiB RocksDB info-log rotation keeping at most five log files. These are
 configured engine targets, not total process-RSS caps or universal optimums.
 The startup-only `[database.rocksdb]` settings in the [configuration reference](config.md#database)
 adjust the block cache, row cache, total memtable target and WAL trigger. A zero

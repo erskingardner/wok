@@ -41,10 +41,10 @@ pub struct RocksDbOptions {
 impl Default for RocksDbOptions {
     fn default() -> Self {
         Self {
-            block_cache_bytes: 8usize << 30,
-            row_cache_bytes: 2 << 30,
-            total_memtable_bytes: 2 << 30,
-            max_total_wal_bytes: 1 << 30,
+            block_cache_bytes: 512 << 20,
+            row_cache_bytes: 0,
+            total_memtable_bytes: 128 << 20,
+            max_total_wal_bytes: 256 << 20,
         }
     }
 }
@@ -143,6 +143,24 @@ pub struct EnvironmentStats {
     pub max_readers: u32,
 }
 
+/// Non-atomic operational snapshot of RocksDB cache, memtable, compaction and
+/// error properties, intended for periodic Prometheus gauge updates.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RocksDbMetrics {
+    pub block_cache_capacity_bytes: u64,
+    pub block_cache_usage_bytes: u64,
+    pub block_cache_pinned_usage_bytes: u64,
+    pub row_cache_usage_bytes: u64,
+    pub row_cache_pinned_usage_bytes: u64,
+    pub memtables_bytes: u64,
+    pub table_readers_mem_bytes: u64,
+    pub l0_files: u64,
+    pub pending_compaction_bytes: u64,
+    pub running_compactions: u64,
+    pub running_flushes: u64,
+    pub background_errors: u64,
+}
+
 pub struct EnvInner {
     pub db: rocksdb::DB,
     pub dbis: Dbis,
@@ -153,6 +171,9 @@ pub struct EnvInner {
     /// Published only after its synchronous WriteBatch completes. The sequence
     /// couples these tiny immutable metadata values to every read snapshot.
     pub(crate) marker_state: Mutex<Option<MarkerState>>,
+    // Native options and DB already retain this same cache. This extra handle
+    // observes it; it creates no new cache and cannot change its capacity.
+    row_cache: Option<KnownRowCache>,
     #[cfg(feature = "rocksdb-memory-diagnostics")]
     memory_diagnostics: MemoryDiagnostics,
 }
@@ -176,13 +197,12 @@ pub(crate) fn native_options(
 struct NativeOptions {
     options: rocksdb::Options,
     cfs: Vec<rocksdb::ColumnFamilyDescriptor>,
-    #[cfg(feature = "rocksdb-memory-diagnostics")]
     row_cache: KnownRowCache,
 }
 
-#[cfg(feature = "rocksdb-memory-diagnostics")]
 struct KnownRowCache {
     cache: Option<rocksdb::Cache>,
+    #[cfg(feature = "rocksdb-memory-diagnostics")]
     capacity_bytes: usize,
 }
 
@@ -222,6 +242,10 @@ fn make_native_options(
     options.set_db_write_buffer_size(sizing.total_memtable_bytes);
     options.set_max_total_wal_size(sizing.max_total_wal_bytes);
     options.set_bytes_per_sync(1 << 20);
+    // Bound RocksDB's internal info LOG on long-running relays. Read-only opens
+    // replace the logger with a no-op callback so they never rotate LOG.
+    options.set_max_log_file_size(16 << 20);
+    options.set_keep_log_file_num(5);
     let row_cache =
         (sizing.row_cache_bytes != 0).then(|| Cache::new_lru_cache(sizing.row_cache_bytes));
     if let Some(cache) = &row_cache {
@@ -234,9 +258,9 @@ fn make_native_options(
     NativeOptions {
         options,
         cfs,
-        #[cfg(feature = "rocksdb-memory-diagnostics")]
         row_cache: KnownRowCache {
             cache: row_cache,
+            #[cfg(feature = "rocksdb-memory-diagnostics")]
             capacity_bytes: sizing.row_cache_bytes,
         },
     }
@@ -340,7 +364,6 @@ impl Env {
         let NativeOptions {
             mut options,
             cfs,
-            #[cfg(feature = "rocksdb-memory-diagnostics")]
             row_cache,
         } = make_native_options(fresh, physical_cf_names(), opts.rocksdb);
         if opts.read_only {
@@ -367,13 +390,7 @@ impl Env {
             }
             _ => return Err(err("unsupported or absent Wok RocksDB layout marker")),
         }
-        Self::from_native_db_inner(
-            db,
-            path,
-            opts.read_only,
-            #[cfg(feature = "rocksdb-memory-diagnostics")]
-            Some(row_cache),
-        )
+        Self::from_native_db_inner(db, path, opts.read_only, Some(row_cache))
     }
 
     // Callers must validate their exact layout and marker before construction.
@@ -384,20 +401,14 @@ impl Env {
         path: &Path,
         read_only: bool,
     ) -> Result<Self, DbError> {
-        Self::from_native_db_inner(
-            db,
-            path,
-            read_only,
-            #[cfg(feature = "rocksdb-memory-diagnostics")]
-            None,
-        )
+        Self::from_native_db_inner(db, path, read_only, None)
     }
 
     fn from_native_db_inner(
         db: rocksdb::DB,
         path: &Path,
         read_only: bool,
-        #[cfg(feature = "rocksdb-memory-diagnostics")] row_cache: Option<KnownRowCache>,
+        row_cache: Option<KnownRowCache>,
     ) -> Result<Self, DbError> {
         let dbis = Dbis {
             meta: 1,
@@ -434,8 +445,9 @@ impl Env {
                 read_only,
                 protection_cache: Default::default(),
                 writer: Mutex::new(()),
+                row_cache,
                 #[cfg(feature = "rocksdb-memory-diagnostics")]
-                memory_diagnostics: MemoryDiagnostics::new(row_cache),
+                memory_diagnostics: MemoryDiagnostics::new(),
             }),
         })
     }
@@ -494,6 +506,57 @@ impl Env {
             }
         }
         Ok(())
+    }
+
+    /// Snapshot non-atomic RocksDB operational gauges without forcing flushes
+    /// or compactions. Call only from synchronous OS threads, never Tokio.
+    pub fn rocksdb_metrics(&self) -> RocksDbMetrics {
+        let prop = |cf: &rocksdb::ColumnFamily, key: &str| {
+            self.inner
+                .db
+                .property_int_value_cf(cf, key)
+                .ok()
+                .flatten()
+                .unwrap_or(0)
+        };
+        let mut metrics = RocksDbMetrics::default();
+        if let Some(cf) = self.inner.db.cf_handle("default") {
+            metrics.block_cache_capacity_bytes = prop(cf, "rocksdb.block-cache-capacity");
+            metrics.block_cache_usage_bytes = prop(cf, "rocksdb.block-cache-usage");
+            metrics.block_cache_pinned_usage_bytes = prop(cf, "rocksdb.block-cache-pinned-usage");
+            metrics.running_compactions = prop(cf, "rocksdb.num-running-compactions");
+            metrics.running_flushes = prop(cf, "rocksdb.num-running-flushes");
+        }
+        if let Some(cache) = self
+            .inner
+            .row_cache
+            .as_ref()
+            .and_then(|row| row.cache.as_ref())
+        {
+            metrics.row_cache_usage_bytes = cache.get_usage() as u64;
+            metrics.row_cache_pinned_usage_bytes = cache.get_pinned_usage() as u64;
+        }
+        for name in physical_cf_names() {
+            let Some(cf) = self.inner.db.cf_handle(name) else {
+                continue;
+            };
+            metrics.memtables_bytes = metrics
+                .memtables_bytes
+                .saturating_add(prop(cf, "rocksdb.cur-size-all-mem-tables"));
+            metrics.table_readers_mem_bytes = metrics
+                .table_readers_mem_bytes
+                .saturating_add(prop(cf, "rocksdb.estimate-table-readers-mem"));
+            metrics.l0_files = metrics
+                .l0_files
+                .saturating_add(prop(cf, "rocksdb.num-files-at-level0"));
+            metrics.pending_compaction_bytes = metrics
+                .pending_compaction_bytes
+                .saturating_add(prop(cf, "rocksdb.estimate-pending-compaction-bytes"));
+            metrics.background_errors = metrics
+                .background_errors
+                .saturating_add(prop(cf, "rocksdb.background-errors"));
+        }
+        metrics
     }
     pub fn stats(&self) -> Result<EnvironmentStats, DbError> {
         self.check_background_errors()?;
@@ -620,20 +683,16 @@ impl Env {
 struct MemoryDiagnostics {
     started: Instant,
     next_sample_millis: AtomicU64,
-    // Native options and DB already retain this same cache. This extra handle
-    // observes it; it creates no new cache and cannot change its capacity.
-    row_cache: Option<KnownRowCache>,
 }
 
 #[cfg(feature = "rocksdb-memory-diagnostics")]
 impl MemoryDiagnostics {
     const INTERVAL_MILLIS: u64 = 15_000;
 
-    fn new(row_cache: Option<KnownRowCache>) -> Self {
+    fn new() -> Self {
         Self {
             started: Instant::now(),
             next_sample_millis: AtomicU64::new(0),
-            row_cache,
         }
     }
 
@@ -717,7 +776,7 @@ impl EnvInner {
                 database.insert(key.to_string(), property(cf, key));
             }
         }
-        let row_cache = match &self.memory_diagnostics.row_cache {
+        let row_cache = match &self.row_cache {
             Some(row) => json!({
                 "available": true,
                 "enabled": row.cache.is_some(),

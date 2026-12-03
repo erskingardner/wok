@@ -2943,6 +2943,10 @@ fn ingest_event(
         .or_else(|| match claimed_kind {
             Some(VANISH_KIND) => None,
             _ => pow_refusal(cfg, metrics, &orig),
+        })
+        .or_else(|| match claimed_kind {
+            Some(wok_event::DELETION_KIND) => deletion_targets_refusal(cfg, metrics, &orig),
+            _ => None,
         });
     if let Some(message) = refusal {
         let id = orig.get("id").and_then(Value::as_str).unwrap_or("?");
@@ -3133,9 +3137,15 @@ fn ingest_event(
         // lookup inside its transaction to close the concurrent-insert race.
         let dup = (|| -> Result<bool, String> {
             let txn = begin_read(env).map_err(|e| e.to_string())?;
-            Ok(lookup_event_by_id_ro(&txn, packed.id())
+            let is_dup = lookup_event_by_id_ro(&txn, packed.id())
                 .map_err(|e| e.to_string())?
-                .is_some())
+                .is_some();
+            if !is_dup && packed.kind() == wok_event::DELETION_KIND {
+                // Pre-verify same-author `e` targets on this parallel ingester
+                // thread so the single writer hits the shared ProtectionCache.
+                let _ = wok_db::prewarm_deletion_protection_ro(&txn, packed);
+            }
+            Ok(is_dup)
         })();
         match dup {
             Ok(true) => {
@@ -3876,6 +3886,36 @@ fn read_policy_refusal(cfg: &Config, authenticated: bool) -> String {
     } else {
         format!("auth-required: this relay serves only {who}")
     }
+}
+
+/// Refuse a kind-5 deletion request whose `e` and `a` target tags exceed
+/// `events.max_deletion_targets`, before parsing or signature verification.
+fn deletion_targets_refusal(cfg: &Config, metrics: &Metrics, orig: &Value) -> Option<String> {
+    let limit = cfg.events.max_deletion_targets;
+    if limit == 0 {
+        return None;
+    }
+    let targets = orig
+        .get("tags")
+        .and_then(Value::as_array)
+        .map(|tags| {
+            tags.iter()
+                .filter(|tag| {
+                    tag.as_array()
+                        .and_then(|arr| arr.first())
+                        .and_then(Value::as_str)
+                        .is_some_and(|name| name == "e" || name == "a")
+                })
+                .count()
+        })
+        .unwrap_or(0);
+    if targets > limit {
+        metrics.refused(Setting::MaxDeletionTargets);
+        return Some(format!(
+            "invalid: deletion request has too many targets ({targets} > max {limit})"
+        ));
+    }
+    None
 }
 
 /// Count an event of `kind` refused by a limit its settings chose.
@@ -10373,5 +10413,82 @@ mod tests {
             &mut vec![event(0, EventWriteStatus::Duplicate)],
         );
         assert!(rx1.try_recv().is_err() && rx2.try_recv().is_err());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn kind5_deletion_target_cap_rejects_before_sig_and_spares_other_kinds() {
+        let dir = tempfile::tempdir().unwrap();
+        let (env, mut cfg) = relay_env(dir.path());
+        cfg.events.max_deletion_targets = 2;
+        let handle = start(env, cfg).unwrap();
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<OutboundFrame>();
+        let conn = handle.next_conn_id();
+        handle.register(conn, Outbound::new(tx, 0)).await;
+        let source = TransportSource::ip_address("127.0.0.1".parse().unwrap());
+
+        // Unsigned/forged kind-5 with 2 `e` + 1 `a` tag (> 2) is rejected for
+        // too many targets before signature verification.
+        let forged_kind5 = json!({
+            "id": "aa".repeat(32),
+            "pubkey": "bb".repeat(32),
+            "created_at": now_secs(),
+            "kind": 5,
+            "tags": [
+                ["e", "01".repeat(32)],
+                ["e", "02".repeat(32)],
+                ["a", format!("30023:{}:slug", "bb".repeat(32))],
+            ],
+            "content": "",
+            "sig": "00".repeat(64),
+        });
+        handle
+            .client_message(
+                conn,
+                source.clone(),
+                json!(["EVENT", forged_kind5]).to_string(),
+            )
+            .await;
+        let reply = recv_outbound(&mut rx).await;
+        assert!(
+            reply.contains("invalid: deletion request has too many targets (3 > max 2)"),
+            "{reply}"
+        );
+
+        // Non-kind-5 events with more than 2 `e` tags are unaffected.
+        let note = sign_event(json!({
+            "created_at": now_secs(),
+            "kind": 1,
+            "tags": [
+                ["e", "01".repeat(32)],
+                ["e", "02".repeat(32)],
+                ["e", "03".repeat(32)],
+            ],
+            "content": "three e tags on kind 1",
+        }));
+        handle
+            .client_message(conn, source.clone(), json!(["EVENT", note]).to_string())
+            .await;
+        let reply = recv_outbound(&mut rx).await;
+        assert!(reply.contains(",true,"), "{reply}");
+
+        // Setting max_deletion_targets = 0 disables the cap.
+        handle.config.write().events.max_deletion_targets = 0;
+        let del = sign_event(json!({
+            "created_at": now_secs(),
+            "kind": 5,
+            "tags": [
+                ["e", "01".repeat(32)],
+                ["e", "02".repeat(32)],
+                ["e", "03".repeat(32)],
+            ],
+            "content": "",
+        }));
+        handle
+            .client_message(conn, source, json!(["EVENT", del]).to_string())
+            .await;
+        let reply = recv_outbound(&mut rx).await;
+        assert!(reply.contains(",true,"), "{reply}");
+
+        handle.shutdown_and_join(Duration::from_secs(10)).unwrap();
     }
 }

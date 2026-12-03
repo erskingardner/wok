@@ -125,7 +125,7 @@ something. A token bucket's refusals carry its `_burst` key; raising its
 | `relay.abuse.max_connections_per_address` | WebSocket upgrades from an address that already holds that many connections open. |
 | `relay.abuse.event_burst` | EVENTs and AUTHs over an address's budget. |
 | `relay.abuse.pubkey_event_burst` | EVENTs over their author's budget, or over the AUTHed identity's for events from other keys. |
-| `events.max_event_size`, `events.max_num_tags`, `events.max_tag_val_size` | Events, and AUTH events, over the size, tag count or tag value limit. |
+| `events.max_event_size`, `events.max_num_tags`, `events.max_deletion_targets`, `events.max_tag_val_size` | Events, and AUTH events, over the size, tag count, kind-5 deletion-target count, or tag value limit. |
 | `events.reject_older_than_secs`, `events.reject_newer_than_secs`, `events.reject_ephemeral_older_than_secs` | Events outside the `created_at` window. AUTH's ±600 s window and a 21059's 3-day allowance are NIP constants and are not counted. |
 | `relay.abuse.min_pow_difficulty` | Events short of the NIP-13 difficulty. |
 | `relay.auth.enabled`, `relay.auth.service_url` | AUTH messages while NIP-42 is off, or before the relay URL they must name is set. |

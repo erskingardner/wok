@@ -1,7 +1,7 @@
 # Relay functions reached in the `default` profile, beyond startup.
 # Written by scripts/attack-surface-reach.py --bless; see docs/attack-surface.md.
 
-## anonymous: 814
+## anonymous: 823
 <&mut wok_negentropy::vector::Vector as wok_negentropy::storage::Storage>::find_lower_bound
 <&mut wok_negentropy::vector::Vector as wok_negentropy::storage::Storage>::iterate::<<wok_negentropy::protocol::Negentropy<&mut wok_negentropy::vector::Vector>>::reconcile_aux::{closure}>
 <&mut wok_negentropy::vector::Vector as wok_negentropy::storage::Storage>::size
@@ -94,6 +94,8 @@
 <wok_event::packed::PackedEventView>::first_d_tag::{closure}
 <wok_event::packed::PackedEventView>::foreach_tag::<<wok_event::packed::PackedEventView>::first_d_tag::{closure}>
 <wok_event::packed::PackedEventView>::foreach_tag::<<wok_event::packed::PackedEventView>::first_d_tag::{closure}>::{closure}
+<wok_event::packed::PackedEventView>::foreach_tag::<wok_db::deletion_protection::prewarm_deletion_protection_ro::{closure}>
+<wok_event::packed::PackedEventView>::foreach_tag::<wok_db::deletion_protection::prewarm_deletion_protection_ro::{closure}>::{closure}
 <wok_event::packed::PackedEventView>::foreach_tag::<wok_db::tag_kind::tag_kind_keys::{closure}>
 <wok_event::packed::PackedEventView>::foreach_tag::<wok_db::tag_kind::tag_kind_keys::{closure}>::{closure}
 <wok_event::packed::PackedEventView>::foreach_tag::<wok_db::write::index_event::{closure}>
@@ -107,6 +109,7 @@
 <wok_event::packed::PackedEventView>::new
 <wok_event::packed::PackedEventView>::pubkey
 <wok_event::packed::PackedEventView>::walk_tags::<<wok_event::packed::PackedEventView>::foreach_tag<<wok_event::packed::PackedEventView>::first_d_tag::{closure}>::{closure}>
+<wok_event::packed::PackedEventView>::walk_tags::<<wok_event::packed::PackedEventView>::foreach_tag<wok_db::deletion_protection::prewarm_deletion_protection_ro::{closure}>::{closure}>
 <wok_event::packed::PackedEventView>::walk_tags::<<wok_event::packed::PackedEventView>::foreach_tag<wok_db::tag_kind::tag_kind_keys::{closure}>::{closure}>
 <wok_event::packed::PackedEventView>::walk_tags::<<wok_event::packed::PackedEventView>::foreach_tag<wok_db::write::index_event::{closure}>::{closure}>
 <wok_event::packed::PackedEventView>::walk_tags::<<wok_event::packed::PackedEventView>::foreach_tag<wok_db::write::write_events_with_quota<wok_negentropy::cache::BatchSink, u64>::{closure}>::{closure}>
@@ -536,6 +539,8 @@ wok_db::comparators::make_key_string_u64_u64
 wok_db::comparators::parse_key_string_u64
 wok_db::comparators::u64_from_ne
 wok_db::comparators::u64_from_ne_checked
+wok_db::deletion_protection::prewarm_deletion_protection_ro
+wok_db::deletion_protection::prewarm_deletion_protection_ro::{closure}
 wok_db::fbs::decode_negentropy_filter
 wok_db::fbs::get_bytes
 wok_db::fbs::get_string
@@ -725,6 +730,10 @@ wok_relay::server::close_req
 wok_relay::server::count_event_limit
 wok_relay::server::count_filter_limit
 wok_relay::server::count_read_class
+wok_relay::server::deletion_targets_refusal
+wok_relay::server::deletion_targets_refusal::{closure}
+wok_relay::server::deletion_targets_refusal::{closure}::{closure}
+wok_relay::server::deletion_targets_refusal::{closure}::{closure}::{closure}
 wok_relay::server::handle_client
 wok_relay::server::ingest_auth
 wok_relay::server::ingest_auth::{closure}

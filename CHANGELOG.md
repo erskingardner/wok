@@ -18,6 +18,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Add `events.max_deletion_targets` (default `256`, `0` = unlimited) to cap
+  `e` and `a` target tags on kind-5 deletion requests before parsing or
+  signature verification, deduplicate repeated `e` tags, and pre-warm the
+  shared NIP-D9 verification cache on parallel ingester threads so a single
+  kind-5 request cannot thrash the 4,096-entry cache or force large synchronous
+  signature-verification bursts on the single writer.
 - Online hot RocksDB checkpoints without stopping the relay: configure
   file-only `database.backup_dir` and trigger checkpoints via `SIGUSR2` or
   NIP-98-authenticated `POST /admin/api/backup`. Checkpoints run on a dedicated

@@ -48,7 +48,7 @@ pub use backend_migration::{
     migrate_strfry_to_rocksdb, LmdbSourceReport, LmdbTableInfo, LmdbTableVerification,
     LmdbToRocksOptions, LmdbToRocksReport, StrfrySourceAudit,
 };
-pub use deletion_protection::is_deletion_protected_json;
+pub use deletion_protection::{is_deletion_protected_json, prewarm_deletion_protection_ro};
 pub use env::{Env, EnvOptions, EnvironmentStats, RocksDbMetrics, RocksDbOptions};
 pub use error::DbError;
 pub use fbs::{

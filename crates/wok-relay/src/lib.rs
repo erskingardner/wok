@@ -26,7 +26,7 @@ pub use moderation::{
 pub use protocol::{ClientCommand, EoseHints, RelayMessage};
 pub use rlimit::apply_nofiles_limit;
 pub use server::{
-    start, start_without_maintenance, BoundAddresses, ConnectionGuard, HeldMessages, Outbound,
-    OutboundFrame, RelayHandle, HELD_MESSAGE_OVERHEAD,
+    start, start_without_maintenance, BackupError, BoundAddresses, ConnectionGuard, HeldMessages,
+    Outbound, OutboundFrame, RelayHandle, HELD_MESSAGE_OVERHEAD,
 };
 pub use source::TransportSource;

@@ -221,3 +221,49 @@ fn readonly_rocksdb_backup_requires_an_exclusive_writable_open() {
         .contains("exclusive writable"));
     assert!(!output.exists());
 }
+
+#[test]
+fn online_checkpoint_during_concurrent_writes_passes_integrity_and_audit() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("source");
+    let source = seed(&path);
+    let stop = Arc::new(AtomicBool::new(false));
+    let writer_env = source.clone();
+    let writer_stop = stop.clone();
+    let writer = std::thread::spawn(move || {
+        let mut ts = 200u64;
+        while !writer_stop.load(Ordering::Relaxed) && ts < 400 {
+            let mut txn = writer_env.begin_rw().unwrap();
+            let mut events = [signed_event(12, ts), signed_event(13, ts + 1)];
+            wok_db::write_events(&mut txn, &mut NoopNegentropy, &mut events, false).unwrap();
+            txn.commit().unwrap();
+            ts += 2;
+        }
+        ts
+    });
+
+    // Take three online checkpoints while commits are landing concurrently.
+    let mut checkpoints = Vec::new();
+    for i in 0..3 {
+        let output = dir.path().join(format!("online-backup-{i}"));
+        source.backup_to_directory(&output).unwrap();
+        checkpoints.push(output);
+    }
+    stop.store(true, Ordering::Relaxed);
+    let final_ts = writer.join().unwrap();
+    assert!(final_ts >= 200);
+
+    for output in checkpoints {
+        let ro = readonly(&output);
+        let report = wok_db::check_integrity(&ro.begin_ro().unwrap()).unwrap();
+        assert!(report.ok(), "{}: {:?}", output.display(), report.issues);
+        let audit = ro.audit_rocksdb_layout().unwrap();
+        assert_eq!(audit["ok"], true, "{}: {audit}", output.display());
+        // Seed left 2 events (3 written, 1 deleted); concurrent batches add 2 at a time.
+        let count = ro.begin_ro().unwrap().entries(ro.dbis().event).unwrap();
+        assert!(count >= 2 && (count & 1) == 0, "unexpected count {count}");
+    }
+}

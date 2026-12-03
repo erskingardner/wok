@@ -853,6 +853,7 @@ RocksDB; native cache/buffer settings are described in [storage](rocksdb-experim
 | Key | Default | Meaning |
 |---|---|---|
 | `database.path` | `"./wok-db/"` | Wok-owned RocksDB directory. LMDB requires explicit offline migration to a new directory. |
+| `database.backup_dir` | `""` | Existing parent directory for online hot RocksDB checkpoints triggered by `POST /admin/api/backup` or `SIGUSR2`. Must lie outside `database.path`; empty disables online backups. File-only, restart-only. |
 | `database.max_readers` | `256` | Legacy LMDB reader-slot setting; accepted but ignored by RocksDB. |
 | `database.no_read_ahead` | `false` | Legacy LMDB read-ahead setting; accepted but ignored by RocksDB. |
 | `database.rocksdb.block_cache_bytes` | `536870912` | Shared native block-cache capacity (512 MiB). Must be positive. |

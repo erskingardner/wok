@@ -620,13 +620,37 @@ async fn cmd_relay(cfg: Config, config_path: PathBuf) -> Result<()> {
     });
     // Service managers use SIGTERM; preserve the interactive SIGINT and
     // historical strfry SIGUSR1 paths as equivalent graceful shutdowns.
+    // SIGUSR2 triggers an online hot RocksDB checkpoint into database.backup_dir.
     let mut sigterm = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
     let mut sigusr1 =
         tokio::signal::unix::signal(tokio::signal::unix::SignalKind::user_defined1())?;
-    tokio::select! {
-        _ = tokio::signal::ctrl_c() => tracing::info!("SIGINT: initiating graceful shutdown"),
-        _ = sigterm.recv() => tracing::info!("SIGTERM: initiating graceful shutdown"),
-        _ = sigusr1.recv() => tracing::info!("SIGUSR1: initiating graceful shutdown"),
+    let mut sigusr2 =
+        tokio::signal::unix::signal(tokio::signal::unix::SignalKind::user_defined2())?;
+    loop {
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => {
+                tracing::info!("SIGINT: initiating graceful shutdown");
+                break;
+            }
+            _ = sigterm.recv() => {
+                tracing::info!("SIGTERM: initiating graceful shutdown");
+                break;
+            }
+            _ = sigusr1.recv() => {
+                tracing::info!("SIGUSR1: initiating graceful shutdown");
+                break;
+            }
+            Some(()) = sigusr2.recv() => {
+                tracing::info!("SIGUSR2: requesting online database backup");
+                let backup_handle = handle.clone();
+                tokio::spawn(async move {
+                    match backup_handle.create_online_backup().await {
+                        Ok(_) | Err(wok_relay::BackupError::Failed(_)) => {}
+                        Err(err) => tracing::warn!("SIGUSR2 backup skipped: {err}"),
+                    }
+                });
+            }
+        }
     }
     handle.request_shutdown();
     // Listeners stop accepting and return (the unix server unlinks its

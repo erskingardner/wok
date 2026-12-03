@@ -18,6 +18,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Online hot RocksDB checkpoints without stopping the relay: configure
+  file-only `database.backup_dir` and trigger checkpoints via `SIGUSR2` or
+  NIP-98-authenticated `POST /admin/api/backup`. Checkpoints run on a dedicated
+  OS thread without blocking the writer, publish atomically (`0700`,
+  `NOREPLACE`) into timestamped subdirectories, and reject concurrent runs.
 - Export live RocksDB operational gauges in Prometheus `/metrics` (block/row
   cache capacity and usage, memtables, table readers, Level-0 files, pending
   compaction bytes, running compactions/flushes, and background errors),

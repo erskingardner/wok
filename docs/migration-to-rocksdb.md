@@ -131,21 +131,33 @@ open an LMDB directory; only the explicit read-only migration path does.
 
 ## Back up and roll back
 
-Stop the relay, then create a native checkpoint in a new directory:
+Wok supports both **offline** and **online** native RocksDB checkpoints:
+
+- **Offline checkpoint:** stop the relay, then run:
 
 ```sh
 wok --config /etc/wok/wok.toml backup --output /var/backups/wok/db-snapshot
 ```
 
-The parent must exist and the output must not. Backup takes an exclusive
-writable native open without initializing logical state. Keep the complete
-checkpoint directory and restore it only while the relay is stopped, using the
-same physical format. Source logical records are unchanged. New database and
-checkpoint directories are private (`0700`); writable opens strip other-user
-access. Read-only source imports do not change source permissions. Protect
-backups as carefully as live state: they include moderation and restricted data.
-Never copy individual live native files or use legacy LMDB `compact <file>` as a
-RocksDB backup interface.
+- **Online hot checkpoint (no downtime):** set `database.backup_dir` (file-only,
+  restart-only, pointing to an existing directory outside `database.path`) in
+  `wok.toml`, then trigger a checkpoint either via `SIGUSR2` (for example,
+  `systemctl kill -s USR2 wok.service`) or via NIP-98-authenticated
+  `POST /admin/api/backup` when `admin.enabled = true`. Wok creates a private
+  (`0700`), timestamped checkpoint directory (`wok-backup-YYYYMMDDTHHMMSSmmmZ`)
+  on a dedicated background thread without blocking reads or the single writer,
+  fsyncs all checkpoint files, and publishes it atomically without replacing
+  any existing path. Only one online backup runs at a time.
+
+For offline `wok backup`, the parent must exist and the output must not. Backup
+takes an exclusive writable native open without initializing logical state. Keep
+the complete checkpoint directory and restore it only while the relay is stopped,
+using the same physical format. Source logical records are unchanged. New
+database and checkpoint directories are private (`0700`); writable opens strip
+other-user access. Read-only source imports do not change source permissions.
+Protect backups as carefully as live state: they include moderation and
+restricted data. Never copy individual live native files or use legacy LMDB
+`compact <file>` as a RocksDB backup interface.
 
 Before any post-cutover writes, rollback can stop RocksDB and restart the previous Wok LMDB
 release on the preserved source. After new writes, that LMDB directory is only
